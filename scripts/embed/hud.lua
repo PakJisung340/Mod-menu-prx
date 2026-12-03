@@ -34,18 +34,18 @@ local function lookup(name)
     return f
 end
 
+local function _perr(name, ok, ...)
+    if ok then return ... end
+    lastNativeErr = name .. ": " .. tostring((...))
+    return nil
+end
 local function ncall(name, ...)
     local f = lookup(name)
     if not f then
         missing[name] = true
         return nil
     end
-    local packed = { pcall(f, ...) }
-    if not packed[1] then
-        lastNativeErr = name .. ": " .. tostring(packed[2])
-        return nil
-    end
-    return unpack(packed, 2)
+    return _perr(name, pcall(f, ...))
 end
 
 local N = setmetatable({}, {
@@ -732,10 +732,32 @@ local function validHandle(h)
     return tonumber(h) ~= nil and tonumber(h) ~= 0
 end
 
+local mmPrevVisible = false
+
 local function nativeHudTick(radarOn)
-    if not CONFIG.HideNativeBars or not radarOn then return end
-    -- jangan menyentuh scaleform "minimap" sebelum minimap bawaan sempat siap sendiri
-    if not radarOnSince or now() - radarOnSince < (tonumber(CONFIG.NativeBarsDelayMs) or 0) then return end
+    if not CONFIG.HideNativeBars then return end
+    -- JISUNG FIX: jangan cuma percaya niat kita (radarOn). Kalau radar SEBENARNYA tampil karena hal lain
+    -- (habis Mode Sinematik, respawn, cutscene, script lain), bar HP/armor bawaan harus tetap disembunyikan.
+    local visible = radarOn
+    if not visible then
+        local hid = N.IS_RADAR_HIDDEN()
+        visible = (hid ~= nil and not truthy(hid))
+    end
+    if not visible then
+        mmPrevVisible = false
+        return
+    end
+    -- jangan menyentuh scaleform "minimap" sebelum minimap bawaan sempat siap sendiri (hanya saat pertama kali)
+    if not radarOnSince then radarOnSince = now() end
+    if now() - radarOnSince < (tonumber(CONFIG.NativeBarsDelayMs) or 0) then return end
+
+    -- JISUNG FIX: tiap radar baru muncul, minta ulang handle minimap (handle lama bisa basi -> bar asli lolos)
+    if not mmPrevVisible then
+        mmPrevVisible = true
+        local h = N.REQUEST_SCALEFORM_MOVIE("minimap")   -- langsung dipakai di frame ini (tanpa jeda)
+        if validHandle(h) then mmHandle = h end
+        mmLastReq = now()
+    end
 
     if not validHandle(mmHandle) then
         local t = now()
@@ -753,6 +775,9 @@ local function nativeHudTick(radarOn)
     if truthy(N.BEGIN_SCALEFORM_MOVIE_METHOD(mmHandle, "SETUP_HEALTH_ARMOUR")) then
         N.SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT(3)
         N.END_SCALEFORM_MOVIE_METHOD()
+    else
+        mmHandle = nil          -- JISUNG FIX: handle basi -> minta ulang di frame berikutnya
+        mmLastReq = 0
     end
 end
 
