@@ -38,11 +38,16 @@ local RawNative = _G.Native -- tabel native asli dari natives.lua (bisa nil)
 ----------------------------------------------------------------------
 -- HELPER DASAR HUB (dipakai hub sendiri -- TIDAK lewat proxy input)
 ----------------------------------------------------------------------
+local hnCache = {}   -- JISUNG OPT: fungsi native yang sudah ditemukan disimpan (yang belum ada TIDAK di-cache)
 local function hn(name, ...)
-    local f = RawNative and RawNative[name]
-    if f == nil then f = _G[name] end
-    if f then return f(...) end
-    return nil
+    local f = hnCache[name]
+    if f == nil then
+        f = RawNative and RawNative[name]
+        if f == nil then f = _G[name] end
+        if f == nil then return nil end
+        hnCache[name] = f
+    end
+    return f(...)
 end
 local function truthy(v)
     if v == true then return true end
@@ -5611,11 +5616,10 @@ local function createGacoan()
     -- fishing.lua: kalau native-nya ADA tapi lempar error pas dipanggil
     -- (argumen salah, handle sudah tidak valid, dsb), itu ditangkap di sini
     -- dan cukup balikin nil -- tidak boleh ikut menjalar sampai bikin macet.
+    local function _pret(ok, ...) if ok then return ... end return nil end
     local function ncall(name, ...)
         if not (N and N[name]) then return nil end
-        local packed = { pcall(N[name], ...) }
-        if not packed[1] then return nil end
-        return unpack(packed, 2)
+        return _pret(pcall(N[name], ...))
     end
     local function notify(msg)
         if Velora and Velora.Print then Velora.Print(msg) end
@@ -7138,11 +7142,10 @@ local function createPolisi()
     -- SAFE HELPERS
     ----------------------------------------------------------------
     local unpack = table.unpack or unpack
+    local function _pret(ok, ...) if ok then return ... end return nil end
     local function ncall(name, ...)
         if not (N and N[name]) then return nil end
-        local packed = { pcall(N[name], ...) }
-        if not packed[1] then return nil end
-        return unpack(packed, 2)
+        return _pret(pcall(N[name], ...))
     end
     local function notify(msg)
         if not (Velora and Velora.Print) then return end
@@ -12894,11 +12897,10 @@ local function createOjek()
     -- SAFE HELPERS
     ----------------------------------------------------------------
     local unpack = table.unpack or unpack
+    local function _pret(ok, ...) if ok then return ... end return nil end
     local function ncall(name, ...)
         if not (N and N[name]) then return nil end
-        local packed = { pcall(N[name], ...) }
-        if not packed[1] then return nil end
-        return unpack(packed, 2)
+        return _pret(pcall(N[name], ...))
     end
     local function notify(msg)
         if Velora and Velora.Print then Velora.Print(msg) end
@@ -14263,18 +14265,18 @@ local function createSholat()
         return f
     end
 
+    local function _perr(name, ok, ...)
+        if ok then return ... end
+        lastNativeErr = name .. ": " .. tostring((...))
+        return nil
+    end
     local function ncall(name, ...)
         local f = lookup(name)
         if not f then
             missing[name] = true
             return nil
         end
-        local packed = { pcall(f, ...) }
-        if not packed[1] then
-            lastNativeErr = name .. ": " .. tostring(packed[2])
-            return nil
-        end
-        return unpack(packed, 2)
+        return _perr(name, pcall(f, ...))
     end
 
     -- N.NAMA_NATIVE(...) == ncall("NAMA_NATIVE", ...)
@@ -14801,18 +14803,18 @@ local function createJogetSadbor()
         return f
     end
 
+    local function _perr(name, ok, ...)
+        if ok then return ... end
+        lastNativeErr = name .. ": " .. tostring((...))
+        return nil
+    end
     local function ncall(name, ...)
         local f = lookup(name)
         if not f then
             missing[name] = true
             return nil
         end
-        local packed = { pcall(f, ...) }
-        if not packed[1] then
-            lastNativeErr = name .. ": " .. tostring(packed[2])
-            return nil
-        end
-        return unpack(packed, 2)
+        return _perr(name, pcall(f, ...))
     end
 
     -- N.NAMA_NATIVE(...) == ncall("NAMA_NATIVE", ...)
@@ -15530,12 +15532,15 @@ local function createCinema()
     end
 
     local lastNativeErr
+    local function _perr(name, ok, ...)
+        if ok then return ... end
+        lastNativeErr = name .. ": " .. tostring((...))
+        return nil
+    end
     local function ncall(name, ...)
         local f = lookup(name)
         if not f then return nil end
-        local packed = { pcall(f, ...) }
-        if not packed[1] then lastNativeErr = name .. ": " .. tostring(packed[2]); return nil end
-        return unpack(packed, 2)
+        return _perr(name, pcall(f, ...))
     end
 
     local N = setmetatable({}, {
@@ -16145,12 +16150,11 @@ local function createKite()
         return f
     end
 
+    local function _pret(ok, ...) if ok then return ... end return nil end
     local function ncall(name, ...)
         local f = lookup(name)
         if not f then return nil end
-        local packed = { pcall(f, ...) }
-        if not packed[1] then return nil end
-        return unpack(packed, 2)
+        return _pret(pcall(f, ...))
     end
 
     local N = setmetatable({}, {
@@ -16215,6 +16219,10 @@ local function createKite()
         -- badan layangan menghadap ke pemain.
         FaceFront      = true,
         FrontTurnRate  = 2.0,     -- makin besar makin cepat arah layangan ikut putaran pemain
+        -- JISUNG PATCH: kemiringan hadap layangan saat terbang (derajat).
+        -- Negatif = miring ke bawah (hadap layangan agak menunduk). Kalau di game malah
+        -- terlihat miring ke atas, ganti tandanya (mis. -20.0 jadi 20.0).
+        FlyPitch       = -20.0,
 
         -- JISUNG PATCH: animasi mancing (tanpa prop joran) selama layangan terbang
         FlyAnimDict    = "amb@world_human_stand_fishing@idle_a",
@@ -16526,7 +16534,7 @@ local function createKite()
         end
 
         local yaw = math.deg(math.atan(-(hx - kx), (hy - ky)))
-        local pitch = 25.0 + math.sin(t * 0.0019) * 6.0 * sway
+        local pitch = CONFIG.FlyPitch + math.sin(t * 0.0019) * 6.0 * sway   -- JISUNG PATCH: miring ke bawah
         local roll = math.sin(t * 0.0017) * 12.0 * sway
         placeKite(kx, ky, kz, pitch, roll, yaw)
 
@@ -16860,486 +16868,8 @@ local function statusLabel(s)
     if s.active then return "~g~[ON]" end
     return "~r~[OFF]"
 end
--- LATAR PANEL HUB (dari icon.png).
--- 1) Kalau tekstur asli ada (YTD "jisung_ui" berisi gambar "panel") -> digambar dengan DRAW_SPRITE.
--- 2) Kalau tidak ada -> pakai mosaik kotak di bawah (hasil konversi icon.png, sudah digelapkan).
-JISUNG_PANEL_BG = { cols = 28, rows = 32, rects = {
-{0,0,1,1,51,102,102},
-{1,0,3,1,51,102,153},
-{4,0,1,1,0,102,153},
-{5,0,5,2,51,102,153},
-{10,0,1,1,51,51,51},
-{11,0,1,1,0,51,51},
-{12,0,1,1,51,51,102},
-{13,0,2,1,51,102,153},
-{15,0,1,1,51,102,102},
-{16,0,12,2,51,51,51},
-{0,1,1,1,102,102,102},
-{1,1,2,1,102,102,153},
-{3,1,2,1,51,102,153},
-{10,1,2,1,51,51,102},
-{12,1,1,1,51,102,102},
-{13,1,1,2,51,51,102},
-{14,1,1,2,51,102,153},
-{15,1,1,1,51,51,102},
-{0,2,1,1,102,102,153},
-{1,2,4,1,153,153,153},
-{5,2,1,1,102,102,153},
-{6,2,5,1,51,102,153},
-{11,2,1,2,51,102,102},
-{12,2,1,1,102,102,102},
-{15,2,2,1,51,102,153},
-{17,2,1,1,51,102,102},
-{18,2,10,1,51,51,51},
-{0,3,1,1,153,153,153},
-{1,3,2,1,102,102,153},
-{3,3,1,3,51,102,102},
-{4,3,1,1,51,102,153},
-{5,3,1,1,102,153,153},
-{6,3,3,1,102,102,153},
-{9,3,2,1,51,51,51},
-{12,3,1,1,51,102,102},
-{13,3,1,1,0,0,0},
-{14,3,1,1,102,102,51},
-{15,3,1,1,51,102,102},
-{16,3,1,1,0,102,153},
-{17,3,1,2,0,51,102},
-{18,3,2,1,51,51,102},
-{20,3,1,5,51,51,51},
-{21,3,1,1,51,51,0},
-{22,3,1,5,51,51,51},
-{23,3,1,1,51,51,102},
-{24,3,4,4,51,51,51},
-{0,4,1,1,102,102,153},
-{1,4,2,2,51,51,102},
-{4,4,1,2,51,51,102},
-{5,4,1,1,51,102,102},
-{6,4,1,1,102,102,153},
-{7,4,1,1,51,102,102},
-{8,4,1,2,51,51,51},
-{9,4,1,1,51,51,0},
-{10,4,3,2,51,51,51},
-{13,4,1,1,51,0,0},
-{14,4,1,1,51,51,0},
-{15,4,1,1,51,51,51},
-{16,4,1,1,0,102,102},
-{18,4,2,2,51,51,51},
-{21,4,1,6,51,51,51},
-{23,4,1,2,51,51,51},
-{0,5,1,1,51,51,102},
-{5,5,1,1,51,51,102},
-{6,5,1,3,51,51,51},
-{7,5,1,1,0,0,51},
-{9,5,1,1,51,51,51},
-{13,5,1,1,0,0,0},
-{14,5,1,1,0,51,51},
-{15,5,1,1,51,51,102},
-{16,5,1,1,51,51,51},
-{17,5,1,1,102,51,51},
-{0,6,3,1,51,51,51},
-{3,6,2,1,102,51,51},
-{5,6,1,2,51,51,51},
-{7,6,3,1,102,102,102},
-{10,6,2,1,51,51,51},
-{12,6,1,1,102,102,102},
-{13,6,1,1,51,51,51},
-{14,6,1,1,51,51,102},
-{15,6,2,1,102,102,102},
-{17,6,1,1,153,102,102},
-{18,6,1,1,102,51,102},
-{19,6,1,1,51,51,51},
-{23,6,1,2,51,51,102},
-{0,7,3,1,0,51,51},
-{3,7,1,1,0,51,0},
-{4,7,1,1,51,51,51},
-{7,7,1,2,102,102,102},
-{8,7,1,2,102,102,153},
-{9,7,2,1,153,102,153},
-{11,7,1,2,102,102,102},
-{12,7,1,1,102,51,51},
-{13,7,2,1,102,102,102},
-{15,7,1,1,51,51,102},
-{16,7,1,1,51,102,102},
-{17,7,2,1,102,102,102},
-{19,7,1,1,51,51,102},
-{24,7,1,1,0,51,102},
-{25,7,3,1,51,51,51},
-{0,8,3,2,51,51,102},
-{3,8,4,1,102,102,102},
-{9,8,2,1,102,102,102},
-{12,8,1,1,51,0,0},
-{13,8,1,1,51,0,51},
-{14,8,1,1,153,102,153},
-{15,8,2,1,102,102,102},
-{17,8,3,1,51,51,51},
-{20,8,1,1,102,51,102},
-{22,8,1,2,102,51,51},
-{23,8,2,2,51,51,51},
-{25,8,1,2,102,51,51},
-{26,8,2,2,51,51,51},
-{3,9,2,1,102,102,102},
-{5,9,4,1,102,51,102},
-{9,9,1,1,51,51,102},
-{10,9,1,1,51,51,51},
-{11,9,1,1,102,51,51},
-{12,9,1,2,51,51,51},
-{13,9,1,1,51,0,0},
-{14,9,1,2,51,51,51},
-{15,9,1,4,102,51,102},
-{16,9,1,1,51,0,51},
-{17,9,1,1,102,51,102},
-{18,9,3,1,51,51,51},
-{0,10,1,1,51,51,102},
-{1,10,2,1,51,0,51},
-{3,10,1,1,51,51,51},
-{4,10,1,2,51,51,102},
-{5,10,1,1,102,51,102},
-{6,10,1,1,51,0,51},
-{7,10,4,1,51,0,102},
-{11,10,1,1,102,51,102},
-{13,10,1,1,51,51,51},
-{16,10,1,1,102,51,102},
-{17,10,3,1,51,0,102},
-{20,10,1,1,102,0,153},
-{21,10,1,1,51,0,102},
-{22,10,1,1,102,51,102},
-{23,10,1,1,102,102,102},
-{24,10,1,2,102,51,102},
-{25,10,1,1,102,102,102},
-{26,10,1,2,102,51,102},
-{27,10,1,1,51,51,51},
-{0,11,2,2,102,102,153},
-{2,11,1,1,51,102,153},
-{3,11,1,1,51,51,102},
-{5,11,2,1,102,51,51},
-{7,11,1,1,102,0,102},
-{8,11,1,1,102,0,153},
-{9,11,2,1,51,0,102},
-{11,11,1,1,153,51,153},
-{12,11,1,2,102,51,102},
-{13,11,1,1,102,0,102},
-{14,11,1,1,102,51,102},
-{16,11,1,1,153,51,153},
-{17,11,2,1,51,0,102},
-{19,11,1,1,153,0,153},
-{20,11,1,1,102,0,102},
-{21,11,1,2,102,51,102},
-{22,11,1,1,153,102,102},
-{23,11,1,1,153,51,102},
-{25,11,1,1,102,51,102},
-{27,11,1,1,102,51,102},
-{2,12,2,1,102,51,102},
-{4,12,1,1,153,0,51},
-{5,12,1,1,153,51,51},
-{6,12,1,1,102,51,102},
-{7,12,1,1,51,0,51},
-{8,12,3,1,102,51,102},
-{11,12,1,1,153,51,102},
-{13,12,1,1,51,0,51},
-{14,12,1,1,51,51,51},
-{16,12,2,1,102,51,102},
-{18,12,1,1,102,51,51},
-{19,12,1,1,102,51,102},
-{20,12,1,1,51,51,51},
-{22,12,2,1,51,51,102},
-{24,12,3,1,51,102,153},
-{27,12,1,2,51,102,102},
-{0,13,1,1,102,51,51},
-{1,13,2,1,153,51,51},
-{3,13,1,1,153,51,102},
-{4,13,2,1,102,102,102},
-{6,13,1,1,102,51,51},
-{7,13,10,2,102,102,102},
-{17,13,1,2,153,153,153},
-{18,13,4,1,102,102,102},
-{22,13,1,1,51,51,102},
-{23,13,4,1,102,102,153},
-{0,14,1,1,153,102,102},
-{1,14,3,1,102,102,102},
-{4,14,1,1,51,51,51},
-{5,14,1,1,102,51,102},
-{6,14,1,2,102,102,102},
-{18,14,1,1,153,153,153},
-{19,14,3,1,102,102,102},
-{22,14,1,1,102,51,102},
-{23,14,2,1,102,102,153},
-{25,14,1,2,51,51,102},
-{26,14,1,1,102,153,153},
-{27,14,1,1,102,102,102},
-{0,15,1,1,51,102,102},
-{1,15,1,1,102,102,102},
-{2,15,3,1,102,51,51},
-{5,15,1,1,51,51,51},
-{7,15,1,1,51,51,51},
-{8,15,4,1,102,51,102},
-{12,15,1,1,51,51,51},
-{13,15,1,1,102,51,51},
-{14,15,1,1,102,102,102},
-{15,15,2,1,102,51,102},
-{17,15,3,1,51,51,51},
-{20,15,2,1,102,51,102},
-{22,15,2,1,51,51,51},
-{24,15,1,1,51,51,102},
-{26,15,1,1,102,102,102},
-{27,15,1,1,51,102,102},
-{0,16,1,2,51,51,0},
-{1,16,1,1,102,102,51},
-{2,16,1,2,102,102,102},
-{3,16,2,1,102,51,51},
-{5,16,1,1,51,51,102},
-{6,16,3,1,51,0,51},
-{9,16,1,1,153,0,102},
-{10,16,1,4,51,0,51},
-{11,16,3,1,102,0,102},
-{14,16,1,2,51,0,51},
-{15,16,1,2,102,0,102},
-{16,16,1,3,102,0,51},
-{17,16,1,1,102,0,102},
-{18,16,3,1,102,0,51},
-{21,16,2,1,51,0,51},
-{23,16,1,1,0,0,0},
-{24,16,1,1,51,51,51},
-{25,16,1,1,51,102,102},
-{26,16,1,1,51,51,102},
-{27,16,1,1,51,51,51},
-{1,17,1,4,102,102,102},
-{3,17,1,1,51,51,51},
-{4,17,1,1,51,51,102},
-{5,17,1,1,51,51,51},
-{6,17,1,1,51,0,102},
-{7,17,1,1,51,0,51},
-{8,17,2,1,102,0,102},
-{11,17,1,1,102,0,102},
-{12,17,1,1,153,0,102},
-{13,17,1,1,102,0,102},
-{17,17,1,3,51,0,51},
-{18,17,3,1,102,0,102},
-{21,17,1,1,51,0,51},
-{22,17,2,1,51,51,51},
-{24,17,1,1,51,0,51},
-{25,17,2,1,102,51,51},
-{27,17,1,1,102,0,51},
-{0,18,1,2,51,51,51},
-{2,18,1,1,102,51,102},
-{3,18,1,1,0,0,51},
-{4,18,1,1,0,51,51},
-{5,18,2,1,0,0,51},
-{7,18,1,1,102,0,51},
-{8,18,1,1,102,0,102},
-{9,18,1,1,51,0,51},
-{11,18,1,1,102,0,51},
-{12,18,2,1,51,0,51},
-{14,18,2,1,102,0,51},
-{18,18,2,1,51,0,51},
-{20,18,1,1,102,0,51},
-{21,18,5,2,102,51,51},
-{26,18,2,2,51,0,51},
-{2,19,1,1,102,102,51},
-{3,19,1,1,51,51,51},
-{4,19,1,1,51,51,102},
-{5,19,1,1,51,51,51},
-{6,19,1,2,51,51,102},
-{7,19,2,1,51,0,51},
-{9,19,1,1,51,51,102},
-{11,19,1,2,51,0,51},
-{12,19,1,1,102,0,102},
-{13,19,3,1,153,0,102},
-{16,19,1,1,102,0,102},
-{18,19,1,1,102,0,51},
-{19,19,1,1,51,0,51},
-{20,19,1,1,102,51,102},
-{0,20,1,1,102,51,51},
-{2,20,1,1,102,102,102},
-{3,20,1,1,102,51,51},
-{4,20,2,1,102,102,102},
-{7,20,1,1,51,0,51},
-{8,20,3,1,51,51,51},
-{12,20,5,1,102,51,51},
-{17,20,1,1,102,0,51},
-{18,20,3,2,102,51,51},
-{21,20,1,2,51,51,51},
-{22,20,2,2,102,51,51},
-{24,20,1,2,102,0,51},
-{25,20,1,1,102,51,102},
-{26,20,1,2,51,0,51},
-{27,20,1,2,0,0,51},
-{0,21,1,1,102,102,102},
-{1,21,1,1,102,51,102},
-{2,21,1,3,102,51,51},
-{3,21,5,1,102,51,102},
-{8,21,2,1,51,51,102},
-{10,21,1,3,51,51,51},
-{11,21,1,1,51,51,102},
-{12,21,2,1,51,0,51},
-{14,21,1,1,102,51,51},
-{15,21,2,1,51,0,51},
-{17,21,1,1,102,51,51},
-{25,21,1,1,102,102,102},
-{0,22,1,1,102,51,51},
-{1,22,1,1,102,0,0},
-{3,22,6,1,102,51,51},
-{9,22,1,1,51,51,51},
-{11,22,1,2,51,51,51},
-{12,22,1,1,51,0,102},
-{13,22,3,1,51,0,51},
-{16,22,1,1,102,51,102},
-{17,22,7,1,102,102,102},
-{24,22,1,1,102,51,102},
-{25,22,1,2,51,51,102},
-{26,22,1,1,51,51,51},
-{27,22,1,1,51,51,102},
-{0,23,1,1,102,0,0},
-{1,23,1,4,102,51,51},
-{3,23,2,1,102,51,51},
-{5,23,1,1,102,51,0},
-{6,23,1,1,102,0,0},
-{7,23,1,1,51,51,51},
-{8,23,2,1,51,51,0},
-{12,23,1,1,51,0,0},
-{13,23,2,1,51,51,102},
-{15,23,1,1,102,51,102},
-{16,23,1,1,51,51,102},
-{17,23,1,1,51,51,51},
-{18,23,2,1,51,51,102},
-{20,23,3,1,51,51,51},
-{23,23,2,2,51,51,102},
-{26,23,1,1,51,51,102},
-{27,23,1,1,102,51,102},
-{0,24,1,3,102,51,51},
-{2,24,3,1,102,51,102},
-{5,24,1,1,102,51,51},
-{6,24,1,1,51,51,51},
-{7,24,5,1,51,51,102},
-{12,24,1,1,51,51,51},
-{13,24,1,1,51,102,153},
-{14,24,1,1,102,102,153},
-{15,24,1,1,51,102,153},
-{16,24,1,2,51,51,51},
-{17,24,1,2,102,51,0},
-{18,24,2,1,102,51,51},
-{20,24,3,1,51,51,102},
-{25,24,3,1,51,51,51},
-{2,25,3,1,102,51,51},
-{5,25,1,1,51,51,102},
-{6,25,2,1,0,51,102},
-{8,25,1,1,0,51,51},
-{9,25,2,1,51,51,102},
-{11,25,1,1,0,51,102},
-{12,25,3,1,51,51,102},
-{15,25,1,1,102,51,102},
-{18,25,1,1,51,51,0},
-{19,25,1,1,102,51,51},
-{20,25,2,1,51,102,102},
-{22,25,2,1,51,102,153},
-{24,25,1,1,51,51,102},
-{25,25,3,1,102,51,51},
-{2,26,3,1,51,51,51},
-{5,26,1,1,0,51,51},
-{6,26,1,2,51,51,51},
-{7,26,1,1,0,0,51},
-{8,26,1,1,51,51,51},
-{9,26,1,2,102,102,153},
-{10,26,1,1,51,102,102},
-{11,26,1,3,102,102,102},
-{12,26,1,1,102,102,153},
-{13,26,1,2,102,102,102},
-{14,26,1,1,51,51,0},
-{15,26,1,2,51,51,51},
-{16,26,2,1,51,51,102},
-{18,26,2,1,0,0,51},
-{20,26,1,1,51,0,51},
-{21,26,1,2,51,51,51},
-{22,26,1,1,0,0,51},
-{23,26,1,1,51,51,0},
-{24,26,2,1,102,51,0},
-{26,26,1,1,102,51,51},
-{27,26,1,3,51,51,51},
-{0,27,2,1,51,51,51},
-{2,27,2,1,0,0,51},
-{4,27,1,2,0,0,0},
-{5,27,1,1,51,51,51},
-{7,27,1,1,51,51,51},
-{8,27,1,1,102,102,153},
-{10,27,1,1,102,102,153},
-{12,27,1,1,102,102,102},
-{14,27,1,1,102,51,51},
-{16,27,1,3,51,51,102},
-{17,27,1,1,51,51,51},
-{18,27,1,1,0,51,51},
-{19,27,1,3,51,51,51},
-{20,27,1,1,51,51,102},
-{22,27,1,1,0,51,51},
-{23,27,1,1,51,0,0},
-{24,27,1,1,51,51,0},
-{25,27,1,4,51,51,51},
-{26,27,1,1,51,51,102},
-{0,28,1,1,102,102,102},
-{1,28,1,2,51,51,51},
-{2,28,2,1,0,0,0},
-{5,28,2,1,102,102,102},
-{7,28,1,1,51,51,102},
-{8,28,1,1,102,102,102},
-{9,28,1,1,51,0,0},
-{10,28,1,1,102,102,102},
-{12,28,1,1,102,51,102},
-{13,28,1,1,51,51,51},
-{14,28,2,1,51,51,102},
-{17,28,1,3,0,0,51},
-{18,28,1,1,51,51,51},
-{20,28,1,3,51,51,51},
-{21,28,1,1,0,51,51},
-{22,28,3,1,0,0,51},
-{26,28,1,1,51,51,51},
-{0,29,1,1,102,51,51},
-{2,29,1,1,102,102,102},
-{3,29,1,1,102,51,102},
-{4,29,1,3,51,51,51},
-{5,29,1,1,102,102,102},
-{6,29,1,1,102,102,153},
-{7,29,1,1,51,51,51},
-{8,29,1,1,102,51,102},
-{9,29,1,2,0,0,0},
-{10,29,2,1,51,51,51},
-{12,29,1,1,0,0,51},
-{13,29,1,1,0,51,51},
-{14,29,1,1,51,51,51},
-{15,29,1,2,51,51,102},
-{18,29,1,1,0,51,51},
-{21,29,1,2,51,51,51},
-{22,29,1,1,51,0,51},
-{23,29,1,1,102,0,102},
-{24,29,1,1,51,0,51},
-{26,29,2,1,0,0,51},
-{0,30,1,1,102,102,51},
-{1,30,1,1,102,102,102},
-{2,30,2,1,51,51,51},
-{5,30,2,1,51,51,51},
-{7,30,1,1,102,51,102},
-{8,30,1,2,51,51,51},
-{10,30,1,1,0,0,51},
-{11,30,1,1,51,51,51},
-{12,30,1,1,51,51,102},
-{13,30,1,1,102,102,102},
-{14,30,1,1,102,51,102},
-{16,30,1,2,51,51,51},
-{18,30,1,1,0,0,51},
-{19,30,1,1,0,51,51},
-{22,30,3,1,51,51,51},
-{26,30,2,1,51,51,51},
-{0,31,1,1,102,51,102},
-{1,31,2,1,51,51,51},
-{3,31,1,1,0,51,51},
-{5,31,1,1,51,51,51},
-{6,31,1,1,0,0,51},
-{7,31,1,1,0,51,51},
-{9,31,1,1,51,51,102},
-{10,31,2,1,102,102,102},
-{12,31,2,1,153,102,102},
-{14,31,1,1,51,51,51},
-{15,31,1,1,0,51,51},
-{17,31,10,1,51,51,102},
-{27,31,1,1,102,51,102},
-} }
+-- LATAR PANEL HUB: hanya tekstur YTD (dict "jisung_ui", gambar "jisung_panel" atau "panel").
+-- Kalau YTD belum ada di game -> sementara dipakai kotak polos gelap (tanpa mosaik, ringan).
 JISUNG_PANEL = { dict = "jisung_ui", tex = "jisung_panel", tex2 = "panel", nextReq = 0 }
 function JISUNG_PANEL.draw(cx, cy, w, h)
     local d = JISUNG_PANEL
@@ -17355,14 +16885,7 @@ function JISUNG_PANEL.draw(cx, cy, w, h)
         hn("DRAW_RECT", cx, cy, w, h, 6, 6, 12, 110)   -- peredam supaya teks tetap terbaca
         return
     end
-    local B = JISUNG_PANEL_BG
-    local cw, ch = w / B.cols, h / B.rows
-    local x0, y0 = cx - w / 2, cy - h / 2
-    for _, r in ipairs(B.rects) do
-        local rw, rh = r[3] * cw, r[4] * ch
-        hn("DRAW_RECT", x0 + r[1] * cw + rw / 2, y0 + r[2] * ch + rh / 2, rw, rh, r[5], r[6], r[7], 255)
-    end
-    hn("DRAW_RECT", cx, cy, w, h, 6, 6, 12, 90)
+    hn("DRAW_RECT", cx, cy, w, h, 14, 18, 30, 235)
 end
 -- IKON TOMBOL (sprite). Dipakai oleh semua teks bantuan yang memuat token ~INPUT_FRONTEND_xxx~.
 -- Kalau YTD "jisung_btn" (berisi btn_x, btn_o, btn_sq, btn_tr, btn_l1, btn_r1, btn_l2, btn_r2,
@@ -17410,23 +16933,40 @@ end
 function JISUNG_ICONS.line(msg, x, y, scale, r, g, b, a, font, mode)
     if not JISUNG_ICONS.has(msg) or not JISUNG_ICONS.ready() then return false end
     font = font or 0
-    local segs, pos = {}, 1
-    while true do
-        local i, j, key = msg:find("~INPUT_FRONTEND_(%u+)~", pos)
-        if not i then segs[#segs + 1] = { t = msg:sub(pos) }; break end
-        if i > pos then segs[#segs + 1] = { t = msg:sub(pos, i - 1) } end
-        local tex = JISUNG_ICONS.map[key]
-        if tex then segs[#segs + 1] = { icon = tex } else segs[#segs + 1] = { t = "" } end
-        pos = j + 1
-    end
     local ih = scale * 0.10
     local iw = ih * JISUNG_ICONS.ratio
-    local gap = scale * 0.008
-    local total = 0.0
-    for _, sg in ipairs(segs) do
-        if sg.icon then sg.w = iw + gap * 2 else sg.w = JISUNG_ICONS.width(sg.t, scale, font) end
-        total = total + sg.w
+    local segs, total
+    -- JISUNG OPT: cache per teks (parse + ukur lebar cuma sekali, bukan tiap frame)
+    local cache = JISUNG_ICONS._cache
+    if not cache then cache = { n = 0 }; JISUNG_ICONS._cache = cache end
+    local e = cache[msg]
+    if e and e.scale == scale and e.font == font then
+        segs, total = e.segs, e.total
+    else
+        segs = {}
+        local pos = 1
+        while true do
+            local i, j, key = msg:find("~INPUT_FRONTEND_(%u+)~", pos)
+            if not i then segs[#segs + 1] = { t = msg:sub(pos) }; break end
+            if i > pos then segs[#segs + 1] = { t = msg:sub(pos, i - 1) } end
+            local tex = JISUNG_ICONS.map[key]
+            if tex then segs[#segs + 1] = { icon = tex } else segs[#segs + 1] = { t = "" } end
+            pos = j + 1
+        end
+        local gap0 = scale * 0.008
+        total = 0.0
+        for _, sg in ipairs(segs) do
+            if sg.icon then sg.w = iw + gap0 * 2 else sg.w = JISUNG_ICONS.width(sg.t, scale, font) end
+            total = total + sg.w
+        end
+        if cache.n > 150 then   -- batasi ukuran cache (teks dinamis)
+            for k in pairs(cache) do cache[k] = nil end
+            cache.n = 0
+        end
+        if not e then cache.n = cache.n + 1 end
+        cache[msg] = { scale = scale, font = font, segs = segs, total = total }
     end
+    local gap = scale * 0.008
     local cx = x
     if mode == "center" then cx = x - total / 2 elseif mode == "right" then cx = x - total end
     local cy = y + scale * 0.056
