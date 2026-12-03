@@ -455,7 +455,7 @@ local VEH_CATS = {
         {"Taksi","taxi"}, {"Truk Sampah","trash"}, {"Flatbed","flatbed"}, {"Derek","towtruck"}, {"Hauler","hauler"},
         {"Phantom","phantom"}, {"Packer","packer"}, {"Mixer","mixer"}, {"Rubble","rubble"}, {"Dump","dump"},
         {"Mule","mule"}, {"Benson","benson"}, {"Pounder","pounder"}, {"Forklift","forklift"}, {"Traktor","tractor"} } },
-    { "Kendaraan Mod", { {"Bus Malika","bus"}, {"Aerox","faggio2"}, {"Becak","bmx"}, {"Civic fd","asea"}, {"Honda crf","sanchez2"}, {"Fortuner","cavalcade"}, {"Innova reborn","cavalcade2"}, {"Supra fit","pcj"}, {"Mazda Polisi","police3"}, {"Police","police"}, {"Ninja rr","carbonrs"}, {"Rx king","enduro"}, {"Truk1","biff"}, {"Truk2","benson"}, {"Nmax","bagger"}, {"Angkot","tourbus"}, {"Bus agra mas","coach"}, {"Taxi","taxi"}, {"Satria fu","bf400"}, {"Granmax","landstalker"}, {"Fortuner GR","fortunergrfz"}, {"Police2","police2"}, {"Motor polisi","policeb"}, {"Barracuda","riot"}, {"Truk Polisi","barracks"}, {"Fizr standar","fizrstd"}, {"Cb kuning","cbkuning"}, {"Ambulan","ambulance"}, {"Fixter","fixter"}, {"Honda PCX","vindicator"}, {"Sepeda Ontel","cruiser"} } },
+    { "Kendaraan Mod", { {"Fortuner old","gresley"}, {"Dump truck","mule2"}, {"Honda brio","blista"}, {"Honda vario","faggio"}, {"Sinar jaya","airbus"}, {"Pajero","baller"}, {"Scooter","daemon"}, {"Ninja zx","bati"}, {"Bus Malika","bus"}, {"Aerox","faggio2"}, {"Becak","bmx"}, {"Civic fd","asea"}, {"Honda crf","sanchez2"}, {"Fortuner","cavalcade"}, {"Innova reborn","cavalcade2"}, {"Supra fit","pcj"}, {"Mazda Polisi","police3"}, {"DAPC wolf","police"}, {"Ninja rr","carbonrs"}, {"Rx king","enduro"}, {"Truk1","biff"}, {"Truk2","benson"}, {"Nmax","bagger"}, {"Angkot","tourbus"}, {"Bus agra mas","coach"}, {"Taxi","taxi"}, {"Satria fu","bf400"}, {"Granmax","landstalker"}, {"Fortuner GR","fortunergrfz"}, {"Triton polisi","police2"}, {"Motor polisi","policeb"}, {"Barracuda","riot"}, {"Truk Polisi","barracks"}, {"Fizr standar","fizrstd"}, {"Cb kuning","cbkuning"}, {"Ambulan","ambulance"}, {"Fixter","fixter"}, {"Honda PCX","vindicator"}, {"Sepeda Ontel","cruiser"} } },
 }
 
 local MENU_SPAWN = { title = "SPAWN KENDARAAN", items = {} }
@@ -734,8 +734,8 @@ local function sub(label, m) return { type = "sub", label = label, sub = m } end
 
 -- {label, model}. Model lain bisa ditambah di sini.
 local CHARS = {
-    { "Michael", "player_zero" }, { "Franklin", "player_one" }, { "Trevor", "player_two" },
-    { "Polisi", "s_m_y_cop_01" }, { "Polwan", "s_f_y_cop_01" }, { "SWAT", "s_m_y_swat_01" },
+    { "Michael", "player_zero" }, { "Franklin", "player_one" }, { "Trevor", "player_two" }, { "Jokowi", "ig_bankman" }, { "Ganjar", "ig_barry" }, { "Santri", "u_m_y_rsranger" }, { "Paul Walker", "s_m_m_ciasec_01" }, { "Nadeo timnas", "csb_JackHowitzer" }, { "Mauren", "g_f_y_lost_01" }, { "Pocong", "u_m_y_zombie_01" },
+    { "Polisi", "s_m_y_cop_01" }, { "Polwan", "s_f_y_cop_01" }, { "Brimob", "s_m_y_swat_01" }, { "Polantas", "s_m_y_hwaycop_01" },
     { "Tentara Marinir", "s_m_y_marine_01" }, { "Pemadam Kebakaran", "s_m_y_fireman_01" },
     { "Paramedis", "s_m_m_paramedic_01" }, { "Dokter", "s_m_m_doctor_01" }, { "Satpam", "s_m_m_security_01" },
     { "Pilot", "s_m_m_pilot_01" }, { "Koki", "s_m_y_chef_01" },
