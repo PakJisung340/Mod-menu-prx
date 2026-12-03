@@ -888,7 +888,7 @@ end
 ---------------------------------------------------------------------
 -- GAMBAR MENU
 ---------------------------------------------------------------------
--- header bergambar (mosaik kotak dari jisung_banner.lua)
+-- header bergambar (tekstur YTD jisung_ui / banner)
 local BANNER_H = 0.133
 -- Foto asli (opsional): YTD bernama jisung_ui.ytd berisi tekstur "banner".
 -- Kalau ada di game -> digambar dengan DRAW_SPRITE; kalau tidak -> pakai mosaik kotak.
@@ -916,19 +916,9 @@ local function drawBanner(x0, w, top)
         rect(CFG.x, top + BANNER_H + 0.0015, w, 0.003, CFG.accent, 255)
         return BANNER_H
     end
-    local B = _G.JISUNG_BANNER
-    if not B then
-        rect(CFG.x, top + 0.03, w, 0.06, CFG.accent, 235)
-        text("JISUNG MENU", CFG.x, top + 0.008, 0.55, WHITE, 255, 7, "center")
-        return 0.06
-    end
-    for _, L in ipairs(B.layers) do
-        local cw, ch = w / L.cols, BANNER_H / L.rows
-        for _, r in ipairs(L.rects) do
-            local rw, rh = r[3] * cw, r[4] * ch
-            call("DRAW_RECT", x0 + r[1] * cw + rw / 2, top + r[2] * ch + rh / 2, rw, rh, r[5], r[6], r[7], 255)
-        end
-    end
+    -- tekstur YTD belum ada -> bar polos + judul (tanpa mosaik)
+    rect(CFG.x, top + BANNER_H / 2, w, BANNER_H, { 24, 28, 44 }, 235)
+    text("JISUNG MENU", CFG.x, top + BANNER_H / 2 - 0.03, 0.9, WHITE, 255, 7, "center")
     -- gambar dibiarkan polos (judul sudah ada di gambar); hanya garis aksen di bawahnya
     rect(CFG.x, top + BANNER_H + 0.0015, w, 0.003, CFG.accent, 255)
     return BANNER_H
