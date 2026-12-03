@@ -1,7 +1,6 @@
 # urutan muat (satu nama file per baris)
 jisung_script.lua
 jisung_notif.lua
-jisung_banner.lua
 jisung_menu.lua
 watermark.lua
 hud.lua
