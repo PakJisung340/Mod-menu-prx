@@ -1,0 +1,973 @@
+--[[
+  hud.lua (Velora) -- HUD meniru tampilan NUI asli (ui.html + main.css + app.js)
+
+  Velora tidak punya HTML/CSS/JS (NUI), jadi semua elemen digambar ulang dengan
+  DRAW_RECT + teks native. Ukuran/posisi memakai satuan yang sama dengan main.css
+  (vh / vw) lewat helper VX()/VY(), jadi proporsinya ikut resolusi layar.
+
+  Meniru:
+    - bar HP (merah) & armor (hitam) dengan border putih + animasi isi 0.2 dtk
+    - 3 kotak indikator suara (hijau saat bicara)
+    - kompas bergulir (N/E/S/W + NE/SE/SW/NW)
+    - panel mobil: kmh, mph, ikon sabuk (kuning/hijau), ikon mesin (kuning/merah),
+      jam dan odometer
+  Ikon PNG (seatbelt / engine) diubah jadi pixel-art 24x24 karena Velora tidak bisa
+  memuat gambar atau font TTF. Font memakai font bawaan game.
+
+  Tidak ada (tidak mungkin di Velora): bar lapar/haus/mabuk/pendarahan (esx_status),
+  bensin (esx_LegacyFuel), nama jalan/zona, uang (&euro;), proximity pma-voice.
+
+  Kontrol: X = sabuk pengaman, F7 = tampil/sembunyi HUD.
+]]
+
+-- ============================================================
+--  SAFE NATIVE ACCESS
+-- ============================================================
+local unpack = table.unpack or unpack
+local missing = {}
+local lastNativeErr = nil
+
+local function lookup(name)
+    local nat = _G.Native
+    local f = nat and nat[name]
+    if f == nil then f = _G[name] end
+    return f
+end
+
+local function ncall(name, ...)
+    local f = lookup(name)
+    if not f then
+        missing[name] = true
+        return nil
+    end
+    local packed = { pcall(f, ...) }
+    if not packed[1] then
+        lastNativeErr = name .. ": " .. tostring(packed[2])
+        return nil
+    end
+    return unpack(packed, 2)
+end
+
+local N = setmetatable({}, {
+    __index = function(t, name)
+        local fn = function(...) return ncall(name, ...) end
+        rawset(t, name, fn)
+        return fn
+    end,
+})
+
+-- ============================================================
+--  CONFIG
+-- ============================================================
+local DEBUG = false
+
+local CONFIG = {
+    Show      = true,
+    ToggleKey = 168,          -- F7
+    ToggleSeatbelt = 73,      -- X (INPUT_VEH_DUCK)
+
+    NoRadarVehicles = {
+        "bmx", "cruiser", "fixter", "scorcher",
+        "tribike", "tribike2", "tribike3",
+    },
+
+    EjectSpeed = 45.0,        -- mph
+    EjectAccel = 100.0,       -- g
+
+    -- posisi & ukuran bar HP/armor (satuan vh, sama seperti CSS .ui-bars-container)
+    Bars = {
+        Left   = 5.00,        -- jarak dari kiri layar
+        Bottom = 1.8,         -- jarak dari bawah layar
+        Width  = 25.3,        -- lebar total (HP + armor + kotak suara)
+        Height = 2.5,         -- tinggi bar
+    },
+
+    -- sembunyikan bar HP/armor ASLI GTA (yang menempel di minimap), sisakan bar HUD baru
+    HideNativeBars = true,
+
+    -- Minimap kosong saat pertama naik kendaraan: radar sengaja dimatikan saat jalan kaki, jadi minimap
+    -- bawaan belum sempat siap. Selama N frame pertama setelah layar tampil, radar dibiarkan menyala
+    -- (60 frame ~ 1 detik). Setelah itu baru disembunyikan lagi saat jalan kaki. 0 = matikan fitur ini.
+    RadarWarmupFrames = 240,
+    -- jeda (ms) setelah radar pertama kali tampil sebelum script menyentuh scaleform "minimap"
+    -- (dipercepat dari 1500 supaya bar HP/armor bawaan tidak terlihat lama. Kalau minimap jadi
+    -- kosong/blank saat baru masuk game, naikkan lagi ke 1500)
+    NativeBarsDelayMs = 600,
+
+    -- "key"    = titik hijau selama tombol TalkKey ditahan (untuk single player: native tidak bisa
+    --            membaca mic, dan NETWORK_IS_PLAYER_TALKING malah membaca suara karakter/NPC)
+    -- "native" = pakai NETWORK_IS_PLAYER_TALKING (untuk online dengan voice chat mumble)
+    VoiceMode = "key",
+    -- true = titik suara juga hijau saat KARAKTER GAME ASLI berbicara (dialog/ambient speech pemain)
+    VoiceCharacterSpeech = true,
+    TalkKey   = 249,          -- N (INPUT_PUSH_TO_TALK)
+
+    VoicePlayerIndex = nil,   -- nil = otomatis (PLAYER_ID). Isi angka 0-31 kalau salah orang; atau tekan F8 untuk kalibrasi
+    CalibrateKey = 169,       -- F8: kalibrasi index suara (bicara 4 detik)
+    TalkHoldMs  = 250,        -- lama titik tetap hijau setelah suara berhenti (ms)
+    VoiceBlocks = 3,          -- jumlah kotak suara yang tampil (1-3), pengganti data pma-voice
+
+    -- kalibrasi teks (font bawaan game beda ukuran dengan CSS)
+    Font    = 4,
+    TextK   = 0.21,           -- skala teks GTA per 1vh font-size CSS
+    TextLH  = 0.105,          -- tinggi baris per 1 skala (untuk centering vertikal)
+}
+
+-- ============================================================
+--  STATE
+-- ============================================================
+local hudShown    = CONFIG.Show
+local seatbeltOn  = false
+local currSpeed   = 0.0
+local prevVel     = { x = 0.0, y = 0.0, z = 0.0 }
+local odometer    = {}
+local noRadarHash = {}
+local lastRadar   = 0
+local readyFrames = 0       -- frame sejak layar tampil (masa pemanasan minimap)
+local radarKick   = 0       -- sisa frame "colek" minimap (toggle peta besar sekali)
+local radarKicked = false
+local radarOnSince = nil    -- waktu radar pertama kali tampil
+local initDone    = false
+local lastError   = nil
+local dispHealth, dispArmor = 0.0, 0.0     -- nilai yang dianimasikan (transition .2s)
+local ASPECT      = 16 / 9
+local talkUntil   = 0                  -- tahan hijau sebentar supaya tidak berkedip
+local rawTalking  = false              -- nilai mentah native (untuk debug)
+local voiceIdx     = nil                -- index pemain untuk cek suara (hasil kalibrasi / config)
+local calibUntil   = 0
+local calibHits    = {}
+local lastScan     = 0
+local talkers      = {}                 -- index pemain yang sedang bicara (debug/kalibrasi)
+local lastFrameMs  = 0
+local dbgHp, dbgMax, dbgArmor = 0, 0, 0
+local oxyMax = 10.0          -- detik napas maksimum (diperbarui otomatis saat menyelam)
+local wasUnder = false
+local oxyTarget, dispOxy = 1.0, 1.0   -- level oksigen (0..1): target dari game & nilai yang digambar
+local oxyRefill = false              -- true = baru naik ke permukaan, bar sedang terisi lagi
+local lastAspect  = 0
+
+-- ============================================================
+--  HELPER
+-- ============================================================
+local function truthy(v)
+    return v == true or (type(v) == "number" and v ~= 0)
+end
+
+local function u32(h)
+    return (tonumber(h) or 0) % 4294967296
+end
+
+-- native "int" kadang membawa sampah di 32 bit atas -> ambil 32 bit bawah bertanda
+local function i32(v)
+    v = tonumber(v)
+    if not v then return nil end
+    v = math.floor(v) % 4294967296
+    if v >= 2147483648 then v = v - 4294967296 end
+    return v
+end
+
+local function clamp01(v)
+    if v < 0 then return 0 end
+    if v > 1 then return 1 end
+    return v
+end
+
+local function now()
+    return N.GET_GAME_TIMER() or 0
+end
+
+-- motor (class 8) dan sepeda (class 13) tidak memakai fitur sabuk pengaman
+local function noBeltVehicle(veh)
+    if not veh then return false end
+    local cls = i32(N.GET_VEHICLE_CLASS(veh))
+    return cls == 8 or cls == 13
+end
+
+local function notify(msg)
+    msg = tostring(msg):sub(1, 90)
+    if Velora and Velora.Print then
+        Velora.Print(msg)
+        return
+    end
+    N.BEGIN_TEXT_COMMAND_PRINT("STRING")
+    N.ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME(msg)
+    N.END_TEXT_COMMAND_PRINT(2500, true)
+end
+
+local function vec3(a, b, c)
+    local t = type(a)
+    if t == "table" or t == "userdata" then
+        local ok, x, y, z = pcall(function()
+            return a.x or a[1], a.y or a[2], a.z or a[3]
+        end)
+        if ok and x then return x, y or 0.0, z or 0.0 end
+        return 0.0, 0.0, 0.0
+    end
+    return a or 0.0, b or 0.0, c or 0.0
+end
+
+local prevDown = {}
+local function pressedEdge(ctrl)
+    local down = truthy(N.IS_CONTROL_PRESSED(0, ctrl))
+    local edge = truthy(N.IS_DISABLED_CONTROL_JUST_PRESSED(0, ctrl))
+        or truthy(N.IS_CONTROL_JUST_PRESSED(0, ctrl))
+        or (down and not prevDown[ctrl])
+    prevDown[ctrl] = down
+    return edge
+end
+
+-- ============================================================
+--  LAYOUT (satuan CSS -> koordinat layar 0..1)
+-- ============================================================
+local function VX(vh) return vh / 100 / ASPECT end   -- vh -> lebar layar
+local function VY(vh) return vh / 100 end             -- vh -> tinggi layar
+
+local function updateAspect()
+    local t = now()
+    if t - lastAspect < 2000 then return end
+    lastAspect = t
+    local a = tonumber(N.GET_SCREEN_ASPECT_RATIO())
+    if a and a > 1.0 and a < 4.0 then ASPECT = a end
+end
+
+-- rect berdasarkan sudut kiri-atas (seperti CSS)
+local function rectLT(l, t, w, h, r, g, b, a)
+    N.DRAW_RECT(l + w / 2, t + h / 2, w, h, r, g, b, a)
+end
+
+-- ============================================================
+--  TEKS
+-- ============================================================
+local widthCache = {}
+
+local function textWidth(text, vh)
+    local key = text .. "|" .. vh
+    local c = widthCache[key]
+    if c then return c end
+    local s = vh * CONFIG.TextK
+    N.SET_TEXT_FONT(CONFIG.Font)
+    N.SET_TEXT_SCALE(0.0, s)
+    N.BEGIN_TEXT_COMMAND_GET_SCREEN_WIDTH_OF_DISPLAY_TEXT("STRING")
+    N.ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME(text)
+    local w = tonumber(N.END_TEXT_COMMAND_GET_SCREEN_WIDTH_OF_DISPLAY_TEXT(true))
+    if not w or w <= 0 or w > 1 then
+        w = #text * s * 0.0155            -- perkiraan kalau native gagal
+    end
+    widthCache[key] = w
+    return w
+end
+
+-- yc = titik tengah vertikal teks
+local function drawText(text, x, yc, vh, r, g, b, a, centre)
+    local s = vh * CONFIG.TextK
+    N.SET_TEXT_FONT(CONFIG.Font)
+    N.SET_TEXT_SCALE(0.0, s)
+    N.SET_TEXT_COLOUR(r, g, b, a)
+    N.SET_TEXT_DROPSHADOW(1, 0, 0, 0, 255)       -- text-shadow: 1px 1px 0 #000
+    if centre then N.SET_TEXT_CENTRE(true) end
+    N.BEGIN_TEXT_COMMAND_DISPLAY_TEXT("STRING")
+    N.ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME(text)
+    N.END_TEXT_COMMAND_DISPLAY_TEXT(x, yc - s * CONFIG.TextLH / 2, 0)
+end
+
+-- ============================================================
+--  IKON PIXEL-ART (dari seatbelt.png, seatbelt-on.png, engine.png)
+-- ============================================================
+local ICON_SRC = {
+    seatbelt = {
+        ".....................#..",
+        "....................###.",
+        "...................#####",
+        "..................#####.",
+        "...............#######..",
+        "..............#######...",
+        ".............##.####....",
+        "............##...###....",
+        "............##....##....",
+        ".............##..##.....",
+        "..............####......",
+        "...............##.......",
+        ".........##.............",
+        ".......##.##............",
+        ".....###...#............",
+        ".....####.#.............",
+        "....#######.............",
+        "....######..............",
+        "...#######..............",
+        "..######................",
+        ".#####..................",
+        "#####...................",
+        ".###....................",
+        "..#.....................",
+    },
+    engine = {
+        "........................",
+        "........................",
+        "...........#............",
+        "..........###...........",
+        "..........######........",
+        "..........######........",
+        "..........###...........",
+        "..........######........",
+        "..........######........",
+        "..........###...........",
+        "..........######........",
+        "..........######........",
+        "..........###...........",
+        "..........###...........",
+        "..##...#..####.##...##..",
+        "...#####..####..#####...",
+        "....###...###....###....",
+        "........................",
+        "...#...####..####...#...",
+        "...##################...",
+        "....###...####...###....",
+        "........................",
+        "........................",
+        "........................",
+    },
+    seatbelt_on = {
+        "........................",
+        "........................",
+        "...................#....",
+        "..................###...",
+        ".................#####..",
+        "................#####...",
+        "...............#####....",
+        "............#######.....",
+        "...........##.####......",
+        "..........##...##.......",
+        "..........##...##.......",
+        ".........####..##.......",
+        ".......#########........",
+        ".......########.........",
+        ".......######...........",
+        "......######............",
+        ".....######.............",
+        "....#####...............",
+        "...#####................",
+        "..#####.................",
+        "...###..................",
+        "....#...................",
+        "........................",
+        "........................",
+    },
+    heart = {
+        ".##...##.",
+        "####.####",
+        "#########",
+        "#########",
+        ".#######.",
+        "..#####..",
+        "...###...",
+        "....#....",
+    },
+    oxygen = {
+        "..###..",
+        ".#...#.",
+        "#.....#",
+        "#.....#",
+        "#.....#",
+        ".#...#.",
+        "..###..",
+        ".......",
+    },
+    shield = {
+        "#######",
+        "#######",
+        "#######",
+        "#######",
+        "#######",
+        ".#####.",
+        "..###..",
+        "...#...",
+    },
+}
+
+-- ubah grid jadi daftar "run" horizontal supaya draw call sedikit
+local ICONS = {}
+for name, rows in pairs(ICON_SRC) do
+    local runs = {}
+    for ri, row in ipairs(rows) do
+        local c = 1
+        while c <= #row do
+            if row:sub(c, c) == "#" then
+                local c0 = c
+                while c <= #row and row:sub(c, c) == "#" do c = c + 1 end
+                runs[#runs + 1] = { ri - 1, c0 - 1, c - 1 }
+            else
+                c = c + 1
+            end
+        end
+    end
+    ICONS[name] = { runs = runs, gw = #rows[1], gh = #rows }
+end
+
+local function drawIcon(name, l, t, w, h, r, g, b, a)
+    local ic = ICONS[name]
+    if not ic then return end
+    local cw, ch = w / ic.gw, h / ic.gh
+    for i = 1, #ic.runs do
+        local run = ic.runs[i]
+        rectLT(l + run[2] * cw, t + run[1] * ch, (run[3] - run[2]) * cw, ch, r, g, b, a)
+    end
+end
+
+-- ============================================================
+--  KOMPONEN UI (meniru main.css)
+-- ============================================================
+
+-- .ui-bigbar : border .2vh rgb(228,228,228), isi dari kiri
+local function drawBigBar(l, t, w, h, pct, fr, fg, fb, icon)
+    local bx, by = VX(0.2), VY(0.2)
+    local br, bg, bb = 228, 228, 228
+    rectLT(l, t, w, by, br, bg, bb, 255)
+    rectLT(l, t + h - by, w, by, br, bg, bb, 255)
+    rectLT(l, t, bx, h, br, bg, bb, 255)
+    rectLT(l + w - bx, t, bx, h, br, bg, bb, 255)
+
+    local iw, ih = w - 2 * bx, h - 2 * by
+    pct = clamp01(pct)
+    if pct > 0 then
+        rectLT(l + bx, t + by, iw * pct, ih, fr, fg, fb, 255)
+    end
+
+    -- ikon: padding .5vh di dalam border, ukuran font 1.3vh
+    drawIcon(icon, l + bx + VX(0.5), t + by + VY(0.5), VX(1.4), VY(1.3), 249, 249, 249, 255)
+end
+
+local function drawBars(hpPct, armorPct, underwater)
+    local B  = CONFIG.Bars
+    local l0 = VX(B.Left)
+    local W  = VX(B.Width)
+    local H  = VY(B.Height)
+    local t  = 1.0 - VY(B.Bottom) - H
+
+    drawBigBar(l0, t, W * 0.25, H, hpPct, 241, 30, 40, "heart")
+    if underwater then
+        -- di dalam air: bar armor diganti bar oksigen (kuning)
+        drawBigBar(l0 + W * 0.26, t, W * 0.25, H, armorPct, 255, 204, 0, "oxygen")
+    else
+        drawBigBar(l0 + W * 0.26, t, W * 0.25, H, armorPct, 16, 17, 17, "shield")
+    end
+
+    -- kotak suara (posisi relatif ke bar terakhir)
+    local vx = l0 + W * 0.26 + W * 0.25 + W * 0.01
+    local bs = VY(0.7)
+    local bw = VX(0.7)
+    local talking = now() < talkUntil
+    local slots = {
+        { 1, t + H - bs },     -- type 1: bawah
+        { 2, t + VY(0.9) },    -- type 2: tengah
+        { 3, t },              -- type 3: atas
+    }
+    for i = 1, #slots do
+        local typ, y = slots[i][1], slots[i][2]
+        if typ <= CONFIG.VoiceBlocks then
+            if talking then
+                rectLT(vx - bw * 0.4, y - bs * 0.4, bw * 1.8, bs * 1.8, 8, 175, 64, 70)   -- glow
+                rectLT(vx, y, bw, bs, 8, 175, 64, 255)                                    -- #08af40
+            else
+                rectLT(vx, y, bw, bs, 255, 255, 255, 255)
+            end
+        end
+    end
+end
+
+-- ---------- kompas ----------
+local COMPASS_L   = 0.17          -- left: 17vw
+local COMPASS_W   = 10.2          -- vh
+local COMPASS_H   = 4.5           -- vh
+local VH_PER_DEG  = 0.1133333333
+local CARDINALS   = {
+    { 0,   "N", "NE" },
+    { 90,  "E", "SE" },
+    { 180, "S", "SW" },
+    { 270, "W", "NW" },
+}
+local SMALL_OFF = { -4.3, -3.5, -2.7, 2.7, 3.5, 4.3 }
+local BIG_OFF   = { -1.9, 1.9 }
+
+local function drawCompass(heading)
+    local winL = COMPASS_L
+    local winT = 1.0 - VY(0.28 + COMPASS_H)
+
+    -- rect dengan koordinat vh relatif container, dipotong (overflow: hidden)
+    local function crect(x0, x1, y0, y1, r, g, b, a)
+        if x0 < 0 then x0 = 0 end
+        if x1 > COMPASS_W then x1 = COMPASS_W end
+        if x1 <= x0 then return end
+        rectLT(winL + VX(x0), winT + VY(y0), VX(x1 - x0), VY(y1 - y0), r, g, b, a)
+    end
+
+    local function tick(x, big)
+        local y0, y1 = 2.85, 3.85
+        local alpha = 153
+        if big then y0, y1, alpha = 2.7, 4.0, 255 end
+        crect(x - 0.07 + 0.1, x + 0.07 + 0.1, y0 + 0.1, y1 + 0.1, 0, 0, 0, 255)   -- bayangan
+        crect(x - 0.07, x + 0.07, y0, y1, 255, 255, 255, alpha)
+    end
+
+    for i = 1, #CARDINALS do
+        local s, name, diag = CARDINALS[i][1], CARDINALS[i][2], CARDINALS[i][3]
+        local d = ((s + heading + 180) % 360) - 180
+        local base = 5.5 + VH_PER_DEG * d
+
+        if base > -6 and base < COMPASS_W + 6 then
+            for j = 1, #SMALL_OFF do tick(base + SMALL_OFF[j], false) end
+            for j = 1, #BIG_OFF do tick(base + BIG_OFF[j], true) end
+
+            -- garis diagonal + label (NE/SE/SW/NW)
+            local dx = base + 5.1
+            tick(dx, true)
+            if dx > 0.9 and dx < COMPASS_W - 0.9 then
+                drawText(diag, winL + VX(dx), winT + VY(2.0), 1.3, 255, 255, 255, 255, true)
+            end
+
+            -- kotak N/E/S/W
+            crect(base - 1.5, base + 1.5, 1.5, 4.2, 0, 0, 0, 102)
+            if base > 1.0 and base < COMPASS_W - 1.0 then
+                drawText(name, winL + VX(base), winT + VY(3.0), 2.1, 255, 255, 255, 255, true)
+            end
+        end
+    end
+
+    -- penanda tengah (.compass-current)
+    crect(COMPASS_W / 2 - 0.07, COMPASS_W / 2 + 0.07, 0, 0.6, 255, 255, 255, 255)
+end
+
+-- ---------- panel mobil ----------
+local function drawCarInfo(veh, ped)
+    local speedMs = N.GET_ENTITY_SPEED(veh) or 0.0
+    local kmh = math.ceil(speedMs * 3.6)
+    local mph = math.ceil(speedMs * 2.236936)
+    local engine = N.GET_VEHICLE_ENGINE_HEALTH(veh) or 1000
+
+    -- odometer (hanya kalau pemain pengemudi)
+    local key = tostring(veh)
+    odometer[key] = odometer[key] or 0.0
+    if N.GET_PED_IN_VEHICLE_SEAT(veh, -1, false) == ped then
+        odometer[key] = odometer[key] + (speedMs * (N.GET_FRAME_TIME() or 0.0)) / 1000.0
+    end
+
+    -- .ui-car-otherinfo : left 17vw, bottom 4.15vh, tinggi 3vh
+    local x    = COMPASS_L
+    local rowT = 1.0 - VY(4.15 + 3.0)
+    local rowC = rowT + VY(1.5)
+    local gap  = VX(1.78)                      -- 4x &nbsp;
+
+    -- kmh
+    x = x + gap
+    local s1 = tostring(kmh)
+    drawText(s1, x, rowC, 1.6, 255, 255, 255, 255)
+    x = x + textWidth(s1, 1.6) + VX(0.45)
+    drawText("kmh", x, rowC + VY(0.2 - 0.5), 1.0, 255, 255, 255, 255)
+    x = x + textWidth("kmh", 1.0)
+
+    -- mph
+    x = x + gap
+    local s2 = tostring(mph)
+    drawText(s2, x, rowC, 1.6, 255, 255, 255, 255)
+    x = x + textWidth(s2, 1.6) + VX(0.45)
+    drawText("mph", x, rowC + VY(0.2 - 0.43), 0.95, 255, 255, 255, 255)
+    x = x + textWidth("mph", 0.95)
+
+    -- ikon sabuk (kuning = lepas, hijau = terpasang) -- tidak tampil di motor/sepeda
+    if not noBeltVehicle(veh) then
+        x = x + gap
+        if seatbeltOn then
+            drawIcon("seatbelt_on", x, rowT, VX(3.0), VY(3.0), 40, 197, 48, 255)
+        else
+            drawIcon("seatbelt", x, rowT, VX(3.0), VY(3.0), 239, 164, 2, 255)
+        end
+        x = x + VX(3.0)
+    end
+
+    -- ikon mesin: kuning < 800, merah < 600, selain itu tersembunyi
+    if engine < 800 then
+        x = x + gap
+        if engine < 600 then
+            drawIcon("engine", x, rowT, VX(3.0), VY(3.0), 239, 2, 2, 255)
+        else
+            drawIcon("engine", x, rowT, VX(3.0), VY(3.0), 239, 164, 2, 255)
+        end
+    end
+
+    -- .ui-car-time & .ui-car-meters : bottom 4.5vw (relatif lebar layar)
+    local timeC = 1.0 - 0.045 * ASPECT - VY(0.85)
+    local hh = tonumber(N.GET_CLOCK_HOURS()) or 0
+    local mm = tonumber(N.GET_CLOCK_MINUTES()) or 0
+    drawText(string.format("%02d:%02d", hh, mm), 0.17, timeC, 1.5, 255, 255, 255, 255)
+
+    local km = tostring(math.floor(odometer[key]))
+    local mx = 0.205
+    drawText(km, mx, timeC, 1.5, 255, 255, 255, 255)
+    drawText("km", mx + textWidth(km, 1.5) + VX(0.4), timeC + VY(0.2 - 0.49), 1.2, 255, 255, 255, 255)
+end
+
+-- ============================================================
+--  LOGIKA (dari main.lua)
+-- ============================================================
+local function initPlayer(ped)
+    -- CATATAN: versi lama mengatur health = 100 untuk ped non-freemode. Di GTA health 100
+    -- itu batas mati, jadi bar jadi kosong. Health sekarang TIDAK diubah sama sekali.
+    voiceIdx = CONFIG.VoicePlayerIndex
+
+    for i = 1, #CONFIG.NoRadarVehicles do
+        noRadarHash[u32(N.GET_HASH_KEY(CONFIG.NoRadarVehicles[i]))] = true
+    end
+end
+
+local function setSeatbelt(on, silent)
+    if seatbeltOn == on then return end
+    seatbeltOn = on
+    if not silent then
+        notify(on and "Seat Belt Enabled" or "Seat Belt Disabled")
+    end
+end
+
+local function seatbeltCore(ped, veh)
+    if noBeltVehicle(veh) then return end   -- motor & sepeda: tanpa sabuk / tanpa efek terlempar
+
+    local prevSpeed = currSpeed
+    currSpeed = N.GET_ENTITY_SPEED(veh) or 0.0
+    N.SET_PED_CONFIG_FLAG(ped, 32, true)
+
+    if not seatbeltOn then
+        local _, sy = vec3(N.GET_ENTITY_SPEED_VECTOR(veh, true))
+        local movingFwd = sy > 1.0
+        local dt = N.GET_FRAME_TIME() or 0.0
+        if dt > 0.0 then
+            local acc = (prevSpeed - currSpeed) / dt
+            if movingFwd
+                and prevSpeed > (CONFIG.EjectSpeed / 2.237)
+                and acc > (CONFIG.EjectAccel * 9.81) then
+                local px, py, pz = vec3(N.GET_ENTITY_COORDS(ped, true))
+                N.SET_ENTITY_COORDS(ped, px, py, pz - 0.47, true, true, true, false)
+                N.SET_ENTITY_VELOCITY(ped, prevVel.x, prevVel.y, prevVel.z)
+                N.SET_PED_TO_RAGDOLL(ped, 1000, 1000, 0, 0, 0, 0)
+                return
+            end
+        end
+        prevVel.x, prevVel.y, prevVel.z = vec3(N.GET_ENTITY_VELOCITY(veh))
+    else
+        N.DISABLE_CONTROL_ACTION(0, 75, true)
+    end
+end
+
+local lastRadarShow = nil
+local lastShownApplied = nil   -- status radar yang TERAKHIR kita terapkan (true = tampil) -- buat deteksi diubah script lain
+
+-- masa pemanasan: true selama minimap bawaan masih perlu waktu untuk siap setelah masuk game
+local function warmupActive()
+    local need = tonumber(CONFIG.RadarWarmupFrames) or 0
+    if need <= 0 or readyFrames >= need then return false end
+    local faded = N.IS_SCREEN_FADED_IN()
+    local loading = N.GET_IS_LOADING_SCREEN_ACTIVE()
+    if faded == nil then faded = true end          -- native tidak ada -> tetap hitung frame
+    if truthy(faded) and not truthy(loading) then readyFrames = readyFrames + 1 end
+    return readyFrames < need
+end
+
+local function updateRadar(inVeh, veh, warm)
+    local t = now()
+    if warm then
+        N.DISPLAY_RADAR(true)
+        radarOnSince = radarOnSince or t
+        lastRadarShow = nil
+        lastShownApplied = nil
+        return
+    end
+    local want = (inVeh and hudShown) and true or false
+    -- Script lain (mis. Mode Sinematik) bisa menyalakan radar lagi -> minimap + bar HP/armor bawaan muncul
+    -- dan cache di bawah membuat kita tidak pernah mematikannya lagi. Kalau status radar sebenarnya
+    -- beda dari yang terakhir kita terapkan, abaikan cache dan terapkan ulang.
+    local force = false
+    if lastShownApplied ~= nil then
+        local hid = N.IS_RADAR_HIDDEN()
+        if hid ~= nil and (not truthy(hid)) ~= lastShownApplied then force = true end
+    end
+    if not force and t - lastRadar < 1000 and want == lastRadarShow then return end
+    lastRadar = t
+
+    local show = false
+    if want then
+        show = true
+        if veh and truthy(N.DOES_ENTITY_EXIST(veh)) and noRadarHash[u32(N.GET_ENTITY_MODEL(veh))] then
+            show = false
+        end
+    end
+    lastRadarShow = want
+    lastShownApplied = show
+    N.DISPLAY_RADAR(show)
+    if show then
+        radarOnSince = radarOnSince or t
+        if not radarKicked then       -- pertama kali tampil: colek minimap supaya tergambar ulang
+            radarKicked = true
+            radarKick = 3
+        end
+    end
+end
+
+-- dipanggil script lain (Mode Sinematik) setelah mengubah radar: paksa HUD menerapkan ulang status radar
+_G.HudResync = function()
+    lastRadarShow = nil
+    lastShownApplied = nil
+    lastRadar = 0
+end
+
+-- toggle peta besar singkat (2 frame) lalu kembali normal; memaksa minimap menggambar ulang
+local function radarKickTick()
+    if radarKick <= 0 then return end
+    N.SET_BIGMAP_ACTIVE(radarKick > 1, false)
+    radarKick = radarKick - 1
+end
+
+-- ---------- bar HP/armor bawaan GTA ----------
+-- Posisi minimap TIDAK diubah (supaya minimap tidak blank). Hanya bar HP/armor bawaan disembunyikan.
+local mmHandle  = nil
+local mmLastReq = 0
+
+local function validHandle(h)
+    return tonumber(h) ~= nil and tonumber(h) ~= 0
+end
+
+local function nativeHudTick(radarOn)
+    if not CONFIG.HideNativeBars or not radarOn then return end
+    -- jangan menyentuh scaleform "minimap" sebelum minimap bawaan sempat siap sendiri
+    if not radarOnSince or now() - radarOnSince < (tonumber(CONFIG.NativeBarsDelayMs) or 0) then return end
+
+    if not validHandle(mmHandle) then
+        local t = now()
+        if t - mmLastReq > 300 then
+            mmLastReq = t
+            mmHandle = N.REQUEST_SCALEFORM_MOVIE("minimap")
+        end
+        return
+    end
+    -- tunggu scaleform minimap selesai dimuat (kalau native-nya ada) sebelum dipakai
+    local loaded = N.HAS_SCALEFORM_MOVIE_LOADED(mmHandle)
+    if loaded ~= nil and not truthy(loaded) then return end
+
+    -- SETUP_HEALTH_ARMOUR 3 = sembunyikan bar HP & armor bawaan (dipanggil tiap frame)
+    if truthy(N.BEGIN_SCALEFORM_MOVIE_METHOD(mmHandle, "SETUP_HEALTH_ARMOUR")) then
+        N.SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT(3)
+        N.END_SCALEFORM_MOVIE_METHOD()
+    end
+end
+
+-- ---------- suara ----------
+local function myVoiceIndex()
+    return voiceIdx or tonumber(N.PLAYER_ID()) or 0
+end
+
+local function scanTalkers()
+    local list = {}
+    for i = 0, 31 do
+        if truthy(N.NETWORK_IS_PLAYER_TALKING(i)) then list[#list + 1] = i end
+    end
+    return list
+end
+
+local function updateVoice()
+    local t = now()
+
+    if CONFIG.VoiceMode == "key" then
+        rawTalking = truthy(N.IS_CONTROL_PRESSED(0, CONFIG.TalkKey))
+    else
+        rawTalking = truthy(N.NETWORK_IS_PLAYER_TALKING(myVoiceIndex()))
+    end
+
+    -- suara karakter game asli (dialog/ambient speech milik ped pemain)
+    if CONFIG.VoiceCharacterSpeech and not rawTalking then
+        local ped = N.PLAYER_PED_ID()
+        if ped and (truthy(N.IS_ANY_SPEECH_PLAYING(ped)) or truthy(N.IS_AMBIENT_SPEECH_PLAYING(ped))) then
+            rawTalking = true
+        end
+    end
+    if rawTalking then talkUntil = t + CONFIG.TalkHoldMs end
+
+    -- scan semua index (hanya saat DEBUG / kalibrasi, 6x per detik)
+    if (DEBUG or calibUntil > 0) and t - lastScan >= 150 then
+        lastScan = t
+        talkers = scanTalkers()
+        if calibUntil > 0 then
+            for i = 1, #talkers do
+                calibHits[talkers[i]] = (calibHits[talkers[i]] or 0) + 1
+            end
+        end
+    end
+
+    if CONFIG.VoiceMode ~= "key" and pressedEdge(CONFIG.CalibrateKey) and calibUntil == 0 then
+        calibUntil = t + 4000
+        calibHits = {}
+        notify("Kalibrasi suara: bicara terus 4 detik (yang lain diam)")
+    end
+
+    if calibUntil > 0 and t >= calibUntil then
+        calibUntil = 0
+        local best, bestN = nil, 0
+        for idx, n in pairs(calibHits) do
+            if n > bestN then best, bestN = idx, n end
+        end
+        if best and bestN >= 3 then
+            voiceIdx = best
+            notify("Index suara = " .. best .. " (isi ke CONFIG.VoicePlayerIndex)")
+        else
+            notify("Suara tidak terdeteksi, coba lagi")
+        end
+    end
+end
+
+local function drawHud(ped, inVeh, veh)
+    -- dt dari GET_GAME_TIMER (GET_FRAME_TIME bisa mengembalikan 0 -> bar tidak pernah terisi)
+    local t = now()
+    local dt = (lastFrameMs > 0) and ((t - lastFrameMs) / 1000) or 0.016
+    lastFrameMs = t
+    if dt < 0.001 then dt = 0.016 elseif dt > 0.1 then dt = 0.1 end
+    local k = clamp01(dt / 0.2)                      -- transition: .2s
+
+    local hp    = i32(N.GET_ENTITY_HEALTH(ped)) or 100
+    local maxhp = i32(N.GET_ENTITY_MAX_HEALTH(ped)) or 200
+    if maxhp <= 100 or maxhp > 2000 then maxhp = 200 end
+    local armor = i32(N.GET_PED_ARMOUR(ped)) or 0
+    if armor < 0 or armor > 100 then armor = clamp01(armor / 100) * 100 end
+    dbgHp, dbgMax, dbgArmor = hp, maxhp, armor
+    local hpT   = clamp01((hp - 100) / (maxhp - 100))
+    local arT   = clamp01(armor / 100)
+
+    -- di bawah air: tampilkan sisa napas (oksigen) menggantikan armor.
+    -- Oksigen habis = bar TETAP kosong, baru terisi lagi setelah naik ke permukaan / menghirup napas.
+    local underwater = truthy(N.IS_PED_SWIMMING_UNDER_WATER(ped))
+    local showOxy = false
+    if underwater then
+        local rem = tonumber(N.GET_PLAYER_UNDERWATER_TIME_REMAINING(N.PLAYER_ID()))
+        local valid = rem ~= nil and rem >= 0 and rem < 1000
+        if valid then
+            if not wasUnder and dispOxy >= 0.95 then oxyMax = math.max(rem, 1.0) end  -- mulai dari napas penuh
+            if rem > oxyMax then oxyMax = rem end
+            local f = clamp01(rem / oxyMax)
+            -- bar sudah kosong lalu game tiba-tiba melaporkan penuh: abaikan, tetap kosong sampai ke permukaan
+            if oxyTarget <= 0.05 and f > 0.5 then f = 0.0 end
+            oxyTarget = f
+        else
+            -- nilai tidak terbaca / negatif (oksigen habis): jangan lompat ke penuh
+            if oxyTarget < 0.2 then oxyTarget = 0.0 end   -- habis -> kosong
+            -- selain itu pertahankan nilai terakhir
+        end
+        dispOxy = dispOxy + (oxyTarget - dispOxy) * k
+        oxyRefill = false
+        showOxy = true
+    else
+        if wasUnder then oxyRefill = true end             -- baru muncul ke permukaan: isi lagi
+        if oxyRefill then
+            oxyTarget = 1.0
+            dispOxy = math.min(1.0, dispOxy + dt / 0.8)   -- terisi penuh dalam ~0,8 detik
+            showOxy = true
+            if dispOxy >= 0.999 then oxyRefill = false end
+        else
+            oxyTarget, dispOxy = 1.0, 1.0
+        end
+    end
+    wasUnder = underwater
+
+    dispHealth = dispHealth + (hpT - dispHealth) * k
+    dispArmor  = dispArmor  + (arT - dispArmor)  * k
+
+    drawBars(dispHealth, showOxy and dispOxy or dispArmor, showOxy)
+    drawCompass(N.GET_ENTITY_HEADING(ped) or 0.0)
+
+    if inVeh and veh then
+        drawCarInfo(veh, ped)
+    end
+end
+
+-- ============================================================
+--  LOOP UTAMA
+-- ============================================================
+local function frame()
+    local ped = N.PLAYER_PED_ID()
+    if not ped then return end
+
+    if not initDone then
+        initPlayer(ped)
+        initDone = true
+    end
+
+    updateAspect()
+
+    if pressedEdge(CONFIG.ToggleKey) then
+        hudShown = not hudShown
+        notify(hudShown and "HUD ON" or "HUD OFF")
+    end
+
+    local inVeh = truthy(N.IS_PED_IN_ANY_VEHICLE(ped, false))
+    local veh = inVeh and N.GET_VEHICLE_PED_IS_IN(ped, false) or nil
+
+    if inVeh and veh and noBeltVehicle(veh) then
+        -- motor/sepeda: tombol sabuk dimatikan, sabuk selalu lepas
+        currSpeed = 0.0
+        setSeatbelt(false, true)
+    elseif inVeh and veh then
+        if pressedEdge(CONFIG.ToggleSeatbelt) then
+            setSeatbelt(not seatbeltOn)
+        end
+        seatbeltCore(ped, veh)
+    else
+        currSpeed = 0.0
+        setSeatbelt(false, true)
+    end
+
+    local warm = warmupActive()
+    updateRadar(inVeh, veh, warm)
+    radarKickTick()
+    -- sembunyikan bar HP/armor bawaan setiap kali minimap tampil: di kendaraan ATAU masa pemanasan radar
+    nativeHudTick((inVeh and hudShown) or warm)
+    updateVoice()
+
+    if hudShown and not truthy(N.IS_PAUSE_MENU_ACTIVE()) then
+        drawHud(ped, inVeh, veh)
+    end
+end
+
+local function drawDebug()
+    local txt = "[HUD] on=" .. tostring(hudShown) .. " aspect=" .. string.format("%.2f", ASPECT) .. " talk=" .. tostring(rawTalking) .. " me=" .. tostring(myVoiceIndex())
+        .. " hp=" .. dbgHp .. "/" .. dbgMax .. " ar=" .. dbgArmor
+        .. " talkers=" .. table.concat(talkers, ",")
+    local miss = {}
+    for name in pairs(missing) do
+        miss[#miss + 1] = name
+        if #miss >= 3 then break end
+    end
+    if #miss > 0 then txt = txt .. "  MISSING: " .. table.concat(miss, ",") end
+    if lastNativeErr then txt = txt .. "  NERR: " .. lastNativeErr:sub(1, 60) end
+    if lastError then txt = txt .. "  ERR: " .. lastError:sub(1, 80) end
+    drawText(txt, 0.01, 0.02, 1.4, 255, 230, 0, 255)
+end
+
+-- ============================================================
+--  HOOK YANG DIPANGGIL VELORA (global)
+-- ============================================================
+-- sambung ke onFrame/onShutdown yang sudah ada (jisung_script, menu, dll) supaya tidak tertimpa
+local prevOnFrame = onFrame
+function onFrame()
+    if prevOnFrame then prevOnFrame() end
+    if _G.CinemaActive then return end          -- Mode Sinematik: HUD buatan disembunyikan
+    local ok, err = pcall(frame)
+    if not ok then
+        err = tostring(err)
+        if err ~= lastError then
+            lastError = err
+            if print then print("[hud] error: " .. err) end
+        end
+    end
+    if DEBUG then pcall(drawDebug) end
+end
+
+local prevOnShutdown = onShutdown
+function onShutdown()
+    if prevOnShutdown then prevOnShutdown() end
+    pcall(N.DISPLAY_RADAR, true)
+end
+
+notify("~g~HUD loaded. X = sabuk, F7 = toggle HUD.")
