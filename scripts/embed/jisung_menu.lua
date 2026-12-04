@@ -150,6 +150,20 @@ local function requestSpawn(model, label)
     spawnReq = { name = model, label = label, hash = call("GET_HASH_KEY", model), t0 = now() }
     toast("Memuat " .. label .. "...")
 end
+-- Kendaraan hasil spawn terakhir: dihapus otomatis saat spawn kendaraan baru
+-- (supaya tidak menumpuk dan menghabiskan memori PS4)
+local lastSpawn
+local function removeLastSpawn(keep)
+    local v = lastSpawn
+    lastSpawn = nil
+    if not v or v == keep then return end
+    if not call("DOES_ENTITY_EXIST", v) then return end
+    local pt = getPtr()
+    if not pt then return end
+    call("SET_ENTITY_AS_MISSION_ENTITY", v, true, true)   -- supaya boleh dihapus script
+    native.poke(pt, "i32", v)
+    call("DELETE_VEHICLE", pt)
+end
 local function stepSpawn()
     local r = spawnReq
     if not r then return end
@@ -161,6 +175,8 @@ local function stepSpawn()
         local v = call("CREATE_VEHICLE", r.hash, x, y, z, h, false, false, false)
         if v and v ~= 0 then
             call("SET_PED_INTO_VEHICLE", p, v, -1)
+            removeLastSpawn(v)       -- hapus kendaraan spawn sebelumnya (pemain sudah pindah ke yang baru)
+            lastSpawn = v
             toast(r.label .. " dibuat")
         else
             toast("Gagal membuat " .. r.label)
