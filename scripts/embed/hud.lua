@@ -85,6 +85,10 @@ local CONFIG = {
     -- sembunyikan bar HP/armor ASLI GTA (yang menempel di minimap), sisakan bar HUD baru
     HideNativeBars = true,
 
+    -- true = minimap SELALU tampil (jalan kaki maupun di kendaraan, termasuk sepeda); bar HP/armor bawaan
+    -- GTA tetap disembunyikan. false = perilaku lama (radar hanya di kendaraan, mati saat jalan kaki).
+    RadarAlways = true,
+
     -- Minimap kosong saat pertama naik kendaraan: radar sengaja dimatikan saat jalan kaki, jadi minimap
     -- bawaan belum sempat siap. Selama N frame pertama setelah layar tampil, radar dibiarkan menyala
     -- (60 frame ~ 1 detik). Setelah itu baru disembunyikan lagi saat jalan kaki. 0 = matikan fitur ini.
@@ -681,13 +685,17 @@ local function updateRadar(inVeh, veh, warm)
         return
     end
     local want = (inVeh and hudShown) and true or false
+    if CONFIG.RadarAlways then want = true end
     -- Script lain (mis. Mode Sinematik) bisa menyalakan radar lagi -> minimap + bar HP/armor bawaan muncul
     -- dan cache di bawah membuat kita tidak pernah mematikannya lagi. Kalau status radar sebenarnya
     -- beda dari yang terakhir kita terapkan, abaikan cache dan terapkan ulang.
     local force = false
     if lastShownApplied ~= nil then
         local hid = N.IS_RADAR_HIDDEN()
-        if hid ~= nil and (not truthy(hid)) ~= lastShownApplied then force = true end
+        if hid ~= nil and (not truthy(hid)) ~= lastShownApplied then
+            force = true
+            if truthy(hid) then radarWasOn = false end   -- radar dimatikan script lain -> colek minimap saat tampil lagi
+        end
     end
     if not force and t - lastRadar < 1000 and want == lastRadarShow then return end
     lastRadar = t
@@ -695,7 +703,7 @@ local function updateRadar(inVeh, veh, warm)
     local show = false
     if want then
         show = true
-        if veh and truthy(N.DOES_ENTITY_EXIST(veh)) and noRadarHash[u32(N.GET_ENTITY_MODEL(veh))] then
+        if not CONFIG.RadarAlways and veh and truthy(N.DOES_ENTITY_EXIST(veh)) and noRadarHash[u32(N.GET_ENTITY_MODEL(veh))] then
             show = false
         end
     end
@@ -956,7 +964,7 @@ local function frame()
     updateRadar(inVeh, veh, warm)
     radarKickTick()
     -- sembunyikan bar HP/armor bawaan setiap kali minimap tampil: di kendaraan ATAU masa pemanasan radar
-    nativeHudTick((inVeh and hudShown) or warm)
+    nativeHudTick(CONFIG.RadarAlways or (inVeh and hudShown) or warm)
     updateVoice()
 
     if hudShown and not truthy(N.IS_PAUSE_MENU_ACTIVE()) then
