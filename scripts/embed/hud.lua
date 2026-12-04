@@ -126,6 +126,7 @@ local lastRadar   = 0
 local readyFrames = 0       -- frame sejak layar tampil (masa pemanasan minimap)
 local radarKick   = 0       -- sisa frame "colek" minimap (toggle peta besar sekali)
 local radarKicked = false
+local radarWasOn  = false     -- radar terakhir diterapkan tampil? (deteksi radar MUNCUL LAGI setelah disembunyikan)
 local radarOnSince = nil    -- waktu radar pertama kali tampil
 local initDone    = false
 local lastError   = nil
@@ -674,6 +675,7 @@ local function updateRadar(inVeh, veh, warm)
     if warm then
         N.DISPLAY_RADAR(true)
         radarOnSince = radarOnSince or t
+        radarWasOn = true
         lastRadarShow = nil
         lastShownApplied = nil
         return
@@ -701,11 +703,18 @@ local function updateRadar(inVeh, veh, warm)
     lastShownApplied = show
     N.DISPLAY_RADAR(show)
     if show then
-        radarOnSince = radarOnSince or t
-        if not radarKicked then       -- pertama kali tampil: colek minimap supaya tergambar ulang
-            radarKicked = true
+        -- JISUNG FIX (minimap blank hitam saat masuk kendaraan LAGI): tiap radar muncul kembali setelah
+        -- disembunyikan (jalan kaki), ulangi jeda NativeBarsDelayMs sebelum script menyentuh scaleform
+        -- "minimap" dan colek minimap supaya tergambar ulang. Dulu ini hanya berlaku sekali (pertama
+        -- kali), jadi masuk kendaraan kedua kali scaleform langsung disentuh saat minimap belum siap.
+        if not radarWasOn then
+            radarWasOn = true
+            radarOnSince = t
             radarKick = 3
         end
+    else
+        radarWasOn = false
+        radarOnSince = nil
     end
 end
 
