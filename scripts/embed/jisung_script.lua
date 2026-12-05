@@ -16868,23 +16868,9 @@ local function statusLabel(s)
     if s.active then return "~g~[ON]" end
     return "~r~[OFF]"
 end
--- LATAR PANEL HUB: hanya tekstur YTD (dict "jisung_ui", gambar "jisung_panel" atau "panel").
--- Kalau YTD belum ada di game -> sementara dipakai kotak polos gelap (tanpa mosaik, ringan).
-JISUNG_PANEL = { dict = "jisung_ui", tex = "jisung_panel", tex2 = "panel", nextReq = 0 }
+-- LATAR PANEL HUB: tanpa gambar/banner (tidak ada tekstur YTD yang diminta lagi), hanya kotak polos gelap.
+JISUNG_PANEL = {}
 function JISUNG_PANEL.draw(cx, cy, w, h)
-    local d = JISUNG_PANEL
-    local t = hn("GET_GAME_TIMER") or 0
-    local loaded = truthy(hn("HAS_STREAMED_TEXTURE_DICT_LOADED", d.dict))
-    if not loaded and t >= d.nextReq then
-        d.nextReq = t + 500
-        hn("REQUEST_STREAMED_TEXTURE_DICT", d.dict, false)
-    end
-    if loaded then
-        hn("DRAW_SPRITE", d.dict, d.tex, cx, cy, w, h, 0.0, 255, 255, 255, 255)
-        hn("DRAW_SPRITE", d.dict, d.tex2, cx, cy, w, h, 0.0, 255, 255, 255, 255)   -- nama lain (kalau ada)
-        hn("DRAW_RECT", cx, cy, w, h, 6, 6, 12, 110)   -- peredam supaya teks tetap terbaca
-        return
-    end
     hn("DRAW_RECT", cx, cy, w, h, 14, 18, 30, 235)
 end
 -- IKON TOMBOL (sprite). Dipakai oleh semua teks bantuan yang memuat token ~INPUT_FRONTEND_xxx~.
