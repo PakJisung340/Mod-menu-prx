@@ -29,7 +29,7 @@ local CFG = {
     --  37 hanya diblok saat menu terbuka atau di frame L1+X dipencet)
     blockWhileHold = { 204, 23, 19, 20, 27 },
     x = 0.155, width = 0.24, rows = 10, rowH = 0.038,
-    accent = { 150, 90, 255 },      -- ungu Jisung
+    accent = { 40, 90, 170 },       -- biru, sama dengan baris terpilih Jisung Script
 }
 
 local function call(name, ...)
@@ -94,7 +94,7 @@ local function text(msg, x, y, scale, c, a, font, mode)
     call("END_TEXT_COMMAND_DISPLAY_TEXT", x, y)
 end
 
-local WHITE, GREY, DARK = { 255, 255, 255 }, { 170, 170, 170 }, { 12, 12, 16 }
+local WHITE, GREY, DARK = { 255, 255, 255 }, { 170, 170, 170 }, { 14, 18, 30 }
 local GREEN, RED = { 90, 230, 130 }, { 240, 90, 90 }
 
 local toasts = {}
@@ -904,52 +904,16 @@ end
 ---------------------------------------------------------------------
 -- GAMBAR MENU
 ---------------------------------------------------------------------
--- header bergambar (tekstur YTD jisung_ui / banner)
-local BANNER_H = 0.133
--- Foto asli (opsional): YTD bernama jisung_ui.ytd berisi tekstur "banner".
--- Kalau ada di game -> digambar dengan DRAW_SPRITE; kalau tidak -> pakai mosaik kotak.
-local TEX_DICT, TEX_NAME = "jisung_ui", "banner"
-local texNext = 0
--- Dicek TIAP frame (bukan sekali saja): game bisa membuang dict saat ganti karakter, loading,
--- cutscene, mati/respawn, dsb. Kalau hilang -> diminta ulang & sementara dipakai mosaik kotak.
-local function ensureTex()
-    if call("HAS_STREAMED_TEXTURE_DICT_LOADED", TEX_DICT) then return true end
-    local t = now()
-    if t >= texNext then
-        texNext = t + 500
-        call("REQUEST_STREAMED_TEXTURE_DICT", TEX_DICT, false)
-    end
-    return false
-end
-local function drawSprite(w, top)
-    if not ensureTex() then return false end
-    call("DRAW_SPRITE", TEX_DICT, TEX_NAME, CFG.x, top + BANNER_H / 2, w, BANNER_H, 0.0, 255, 255, 255, 255)
-    return true
-end
-
-local function drawBanner(x0, w, top)
-    if drawSprite(w, top) then
-        rect(CFG.x, top + BANNER_H + 0.0015, w, 0.003, CFG.accent, 255)
-        return BANNER_H
-    end
-    -- tekstur YTD belum ada -> bar polos + judul (tanpa mosaik)
-    rect(CFG.x, top + BANNER_H / 2, w, BANNER_H, { 24, 28, 44 }, 235)
-    text("JISUNG MENU", CFG.x, top + BANNER_H / 2 - 0.03, 0.9, WHITE, 255, 7, "center")
-    -- gambar dibiarkan polos (judul sudah ada di gambar); hanya garis aksen di bawahnya
-    rect(CFG.x, top + BANNER_H + 0.0015, w, 0.003, CFG.accent, 255)
-    return BANNER_H
-end
-
 local function drawMenu()
     local x0, w = CFG.x - CFG.width / 2, CFG.width
     local top = 0.045
     local n = #M.cur.items
     local shown = math.min(n, CFG.rows)
     local ac = CFG.accent
-    local hh = drawBanner(x0, w, top)
+    local hh = 0                              -- tanpa header (tulisan & gambar dihapus)
     local by = top + hh + 0.003              -- tepi atas bar judul
     rect(CFG.x, by + 0.018, w, 0.036, DARK, 235)
-    text(M.cur.title, x0 + 0.008, by + 0.004, 0.40, ac, 255, 4)
+    text(M.cur.title, x0 + 0.008, by + 0.004, 0.40, WHITE, 255, 4)
     text(M.idx .. " / " .. n, x0 + w - 0.008, by + 0.005, 0.35, GREY, 255, 4, "right")
     local y = by + 0.036 + CFG.rowH / 2
     for r = 1, shown do
@@ -1015,9 +979,8 @@ end
 
 local function frame()
     local opened = false
-    text("JISUNG MENU", 0.93, 0.005, 0.26, CFG.accent, 200, 4, "right")
+    text("JISUNG MENU", 0.93, 0.005, 0.26, WHITE, 140, 4, "right")
     if held(CFG.holdOpen) then
-        ensureTex()                       -- muat gambar header sebelum menu terbuka
         disable(CFG.blockWhileHold)
         if not M.open and now() >= M.gate and just(CFG.pressOpen) then
             disable({ 37, 21, 22, 71, 176 })      -- X juga = lari/gas: jangan ikut terpencet
