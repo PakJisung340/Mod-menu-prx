@@ -15,7 +15,8 @@
   memuat gambar atau font TTF. Font memakai font bawaan game.
 
   Urutan bar: darah > armor > nafas (stamina lari / oksigen saat menyelam) > alkohol > titik suara.
-  Alkohol diisi lewat HUD_SetAlcohol(0..100) / HUD_AddAlcohol(n) dari script lain.
+  Alkohol: bar mengikuti efek mabuk bawaan game (tidak menambah efek sendiri).
+  Bisa juga diisi manual lewat HUD_SetAlcohol(0..100) / HUD_AddAlcohol(n).
 
   Tidak ada (tidak mungkin di Velora): bar lapar/haus/pendarahan (esx_status),
   bensin (esx_LegacyFuel), nama jalan/zona, uang (&euro;), proximity pma-voice.
@@ -86,8 +87,11 @@ local CONFIG = {
     },
 
     -- bar nafas (lari) & alkohol
-    StaminaInvert = true,     -- true = GET_PLAYER_SPRINT_STAMINA_REMAINING dianggap "terpakai" (0=penuh). Kalau bar kebalik, ubah ke false
-    AlcoholDecay  = 0.5,      -- alkohol turun per detik (0 = tidak turun sendiri)
+    -- arah nilai native stamina: "auto" = dideteksi sendiri saat karakter diam (penuh), "used" = 0 penuh/100 habis,
+    -- "remaining" = 100 penuh/0 habis
+    StaminaMode   = "auto",
+    AlcoholRise   = 6.0,      -- bar alkohol naik per detik selama efek mabuk bawaan game aktif
+    AlcoholDecay  = 0.5,      -- bar alkohol turun per detik setelah efek selesai (0 = tidak turun sendiri)
 
     -- sembunyikan bar HP/armor ASLI GTA (yang menempel di minimap), sisakan bar HUD baru
     HideNativeBars = true,
@@ -160,6 +164,7 @@ local lastAspect  = 0
 local dispStam    = 1.0          -- nafas lari (stamina) yang digambar, 0..1
 local alcohol     = 0.0          -- kadar alkohol 0..100 (diisi script lain lewat HUD_SetAlcohol / HUD_AddAlcohol)
 local alcLastMs   = 0
+local stamDir      = nil          -- "used" / "remaining" (hasil deteksi)
 
 -- ============================================================
 --  HELPER
@@ -387,6 +392,16 @@ local ICON_SRC = {
         "..###..",
         ".......",
     },
+    water = {
+        "...#...",
+        "...#...",
+        "..###..",
+        ".#####.",
+        "#######",
+        "#######",
+        ".#####.",
+        "..###..",
+    },
     glass = {
         "#######",
         ".#####.",
@@ -482,7 +497,7 @@ local function drawSquareBar(l, t, sw, h, pct, fr, fg, fb, icon)
     drawIcon(icon, l + (sw - icw) / 2, t + (h - ich) / 2, icw, ich, 249, 249, 249, 255)
 end
 
-local function drawBars(hpPct, armorPct, breathPct, alcPct)
+local function drawBars(hpPct, armorPct, breathPct, alcPct, breathIcon)
     local B  = CONFIG.Bars
     local l0 = VX(B.Left)
     local W  = VX(B.Width)
@@ -495,7 +510,7 @@ local function drawBars(hpPct, armorPct, breathPct, alcPct)
     drawBigBar(l0 + W * 0.26,   t, W * 0.25, H, armorPct, 16, 17, 17,  "shield")
 
     local xs = l0 + W * 0.26 + W * 0.25 + W * 0.01
-    drawSquareBar(xs,            t, sq, H, breathPct, 60, 170, 255, "oxygen")
+    drawSquareBar(xs,            t, sq, H, breathPct, 60, 170, 255, breathIcon or "oxygen")
     drawSquareBar(xs + sq + gap, t, sq, H, alcPct,    170, 80, 220, "glass")
 
     -- kotak suara (titik tiga) di kanan kotak alkohol
@@ -907,6 +922,50 @@ end
 function HUD_SetAlcohol(v) alcohol = math.max(0.0, math.min(100.0, tonumber(v) or 0.0)) end
 function HUD_AddAlcohol(v) HUD_SetAlcohol(alcohol + (tonumber(v) or 0.0)) end
 
+-- ---------- alkohol: hanya bar, mengikuti efek mabuk BAWAAN game (tanpa menambah efek) ----------
+-- Game tidak punya native "kadar mabuk". Yang bisa dibaca: modifier timecycle yang sedang aktif.
+-- Efek mabuk bawaan game memakai modifier "drunk", jadi indeksnya dipelajari sekali (probe), lalu
+-- tiap frame dicocokkan. Selama efek mabuk bawaan aktif bar terisi; setelah selesai bar turun pelan.
+local drunkIdx    = nil
+local probeTries  = 0
+local probeNextMs = 0
+
+local function probeDrunkIndex()
+    local cur = i32(N.GET_TIMECYCLE_MODIFIER_INDEX())
+    local trn = i32(N.GET_TIMECYCLE_TRANSITION_MODIFIER_INDEX())
+    if cur ~= -1 or (trn and trn ~= -1) then return end      -- ada modifier lain aktif: jangan diganggu
+    N.SET_TIMECYCLE_MODIFIER("drunk")
+    local idx = i32(N.GET_TIMECYCLE_MODIFIER_INDEX())
+    N.CLEAR_TIMECYCLE_MODIFIER()                              -- sama frame: tidak sempat tampil
+    probeTries = probeTries + 1
+    if idx and idx >= 0 then drunkIdx = idx end
+end
+
+local function alcoholTick()
+    local t = now()
+    local dt = (alcLastMs > 0) and ((t - alcLastMs) / 1000) or 0.016
+    if dt < 0 or dt > 0.5 then dt = 0.016 end
+    alcLastMs = t
+
+    if not drunkIdx and probeTries < 5 and t >= probeNextMs then
+        probeNextMs = t + 3000
+        if not truthy(N.IS_PAUSE_MENU_ACTIVE()) then probeDrunkIndex() end
+    end
+
+    local active = false
+    if drunkIdx then
+        local cur = i32(N.GET_TIMECYCLE_MODIFIER_INDEX())
+        local trn = i32(N.GET_TIMECYCLE_TRANSITION_MODIFIER_INDEX())
+        active = (cur == drunkIdx) or (trn == drunkIdx)
+    end
+
+    if active then
+        alcohol = math.min(100.0, alcohol + CONFIG.AlcoholRise * dt)
+    elseif CONFIG.AlcoholDecay > 0 and alcohol > 0 then
+        alcohol = math.max(0.0, alcohol - CONFIG.AlcoholDecay * dt)
+    end
+end
+
 local function drawHud(ped, inVeh, veh)
     -- dt dari GET_GAME_TIMER (GET_FRAME_TIME bisa mengembalikan 0 -> bar tidak pernah terisi)
     local t = now()
@@ -972,19 +1031,23 @@ local function drawHud(ped, inVeh, veh)
         local target = 1.0
         if st then
             st = math.max(0.0, math.min(100.0, st))
-            target = CONFIG.StaminaInvert and (1.0 - st / 100.0) or (st / 100.0)
+            local mode = CONFIG.StaminaMode
+            if mode == "auto" then
+                if not stamDir and not inVeh then
+                    local spd = tonumber(N.GET_ENTITY_SPEED(ped)) or 0
+                    if spd < 0.3 then          -- diam = stamina penuh -> tahu arah nilainya
+                        if st >= 90 then stamDir = "remaining" elseif st <= 10 then stamDir = "used" end
+                    end
+                end
+                mode = stamDir or "used"
+            end
+            target = (mode == "remaining") and (st / 100.0) or (1.0 - st / 100.0)
         end
         dispStam = dispStam + (target - dispStam) * k
         breath = dispStam
     end
 
-    -- alkohol: turun pelan seiring waktu
-    if alcLastMs > 0 and CONFIG.AlcoholDecay > 0 and alcohol > 0 then
-        alcohol = math.max(0.0, alcohol - CONFIG.AlcoholDecay * (t - alcLastMs) / 1000)
-    end
-    alcLastMs = t
-
-    drawBars(dispHealth, dispArmor, breath, clamp01(alcohol / 100))
+    drawBars(dispHealth, dispArmor, breath, clamp01(alcohol / 100), showOxy and "water" or "oxygen")
     drawCompass(N.GET_ENTITY_HEADING(ped) or 0.0)
 
     if inVeh and veh then
@@ -1034,6 +1097,7 @@ local function frame()
     -- sembunyikan bar HP/armor bawaan setiap kali minimap tampil: di kendaraan ATAU masa pemanasan radar
     nativeHudTick(CONFIG.RadarAlways or (inVeh and hudShown) or warm)
     updateVoice()
+    alcoholTick()
 
     if hudShown and not truthy(N.IS_PAUSE_MENU_ACTIVE()) then
         drawHud(ped, inVeh, veh)
