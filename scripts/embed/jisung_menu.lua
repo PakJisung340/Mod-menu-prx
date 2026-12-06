@@ -2,7 +2,7 @@
   JISUNG MENU  --  mod menu story mode untuk GTA V PS4 (plugin scripthook, Coded by Said Awali)
 
   BUKA MENU  : TAHAN L1, lalu tekan X
-  FITUR      : Pemain, Ganti Karakter, Emote, Senjata, Kendaraan, Teleport, Dunia
+  FITUR      : Pemain (termasuk Ganti Baju), Ganti Karakter, Emote, Senjata, Kendaraan, Teleport, Dunia
   NAVIGASI   : D-pad Atas/Bawah = pilih | D-pad Kiri/Kanan = ubah nilai | X = pilih/aktifkan | Bulat = kembali/tutup
 
   Daftar script di scripts.txt: taruh jisung_script.lua DULU, baru jisung_menu.lua
@@ -641,6 +641,130 @@ MENU_EXTRA.build = function()
     end
     MENU_EXTRA.items = items
 end
+
+---------------------------------------------------------------------
+-- GANTI BAJU (submenu di dalam menu PEMAIN; dibangun ulang tiap dibuka sesuai karakter saat ini)
+-- Cara pakai: pilih bagian -> geser Kiri/Kanan pada "Model" / "Warna" -> tekan X untuk memasang.
+---------------------------------------------------------------------
+local OUTFIT_PARTS = {       -- { label, id komponen ped }
+    { "Atasan / Jaket", 11 }, { "Kaus Dalam", 8 }, { "Celana", 4 }, { "Sepatu", 6 },
+    { "Badan / Lengan", 3 }, { "Topeng", 1 }, { "Aksesoris / Dasi", 7 }, { "Tas / Parasut", 5 },
+    { "Rompi / Armor", 9 }, { "Stiker / Lambang", 10 }, { "Rambut", 2 },
+}
+local OUTFIT_PROPS = {       -- { label, id prop }
+    { "Topi / Helm", 0 }, { "Kacamata", 1 }, { "Anting / Telinga", 2 }, { "Jam Tangan", 6 }, { "Gelang", 7 },
+}
+local OUTFIT_RANDOM = { 11, 8, 4, 6, 7 }   -- bagian yang diacak oleh "Baju Acak" (badan/rambut/topeng tidak ikut)
+
+local function rangeOpts(n)                -- { "1", "2", ..., "n" }
+    local o = {}
+    for i = 1, n do o[i] = tostring(i) end
+    return o
+end
+
+local function emptyPartItems()
+    return { action("Tidak ada pilihan untuk karakter ini", function() toast("Tidak ada pilihan") end) }
+end
+
+-- bagian pakaian (komponen): Model + Warna/Motif
+local function componentMenu(label, comp)
+    local m = { title = label:upper(), items = {} }
+    m.build = function()
+        local p = ped()
+        local nd = call("GET_NUMBER_OF_PED_DRAWABLE_VARIATIONS", p, comp) or 0
+        if nd <= 0 then m.items = emptyPartItems(); return end
+        local cd = call("GET_PED_DRAWABLE_VARIATION", p, comp) or 0
+        if cd < 0 or cd >= nd then cd = 0 end
+        local nt = call("GET_NUMBER_OF_PED_TEXTURE_VARIATIONS", p, comp, cd) or 1
+        if nt < 1 then nt = 1 end
+        local ct = call("GET_PED_TEXTURE_VARIATION", p, comp) or 0
+        if ct < 0 or ct >= nt then ct = 0 end
+        m.items = {
+            list("Model", rangeOpts(nd), function(val)
+                call("SET_PED_COMPONENT_VARIATION", ped(), comp, (tonumber(val) or 1) - 1, 0, 0)
+                toast(label .. ": model " .. val)
+                refreshMenu()        -- jumlah pilihan warna ikut berubah
+            end, cd + 1),
+            list("Warna / Motif", rangeOpts(nt), function(val)
+                local d = call("GET_PED_DRAWABLE_VARIATION", ped(), comp) or 0
+                call("SET_PED_COMPONENT_VARIATION", ped(), comp, d, (tonumber(val) or 1) - 1, 0)
+                toast(label .. ": warna " .. val)
+            end, ct + 1),
+        }
+    end
+    return m
+end
+
+-- aksesoris (prop): Model + Warna/Motif + Lepas
+local function propMenu(label, prop)
+    local m = { title = label:upper(), items = {} }
+    m.build = function()
+        local p = ped()
+        local nd = call("GET_NUMBER_OF_PED_PROP_DRAWABLE_VARIATIONS", p, prop) or 0
+        if nd <= 0 then m.items = emptyPartItems(); return end
+        local cd = call("GET_PED_PROP_INDEX", p, prop) or -1
+        local shown = (cd >= 0 and cd < nd) and cd or 0
+        local nt = call("GET_NUMBER_OF_PED_PROP_TEXTURE_VARIATIONS", p, prop, shown) or 1
+        if nt < 1 then nt = 1 end
+        local ct = call("GET_PED_PROP_TEXTURE_INDEX", p, prop) or 0
+        if ct < 0 or ct >= nt then ct = 0 end
+        m.items = {
+            list("Model", rangeOpts(nd), function(val)
+                call("SET_PED_PROP_INDEX", ped(), prop, (tonumber(val) or 1) - 1, 0, true)
+                toast(label .. ": model " .. val)
+                refreshMenu()
+            end, shown + 1),
+            list("Warna / Motif", rangeOpts(nt), function(val)
+                local d = call("GET_PED_PROP_INDEX", ped(), prop) or -1
+                if d < 0 then toast("Pasang model dulu (tekan X di Model)"); return end
+                call("SET_PED_PROP_INDEX", ped(), prop, d, (tonumber(val) or 1) - 1, true)
+                toast(label .. ": warna " .. val)
+            end, ct + 1),
+            action("Lepas " .. label, function()
+                call("CLEAR_PED_PROP", ped(), prop)
+                toast(label .. " dilepas")
+                refreshMenu()
+            end),
+        }
+    end
+    return m
+end
+
+local MENU_CLOTHES = { title = "PAKAIAN", items = {} }
+for _, part in ipairs(OUTFIT_PARTS) do
+    MENU_CLOTHES.items[#MENU_CLOTHES.items + 1] = { type = "sub", label = part[1], sub = componentMenu(part[1], part[2]) }
+end
+local MENU_PROPS = { title = "AKSESORIS", items = {} }
+for _, part in ipairs(OUTFIT_PROPS) do
+    MENU_PROPS.items[#MENU_PROPS.items + 1] = { type = "sub", label = part[1], sub = propMenu(part[1], part[2]) }
+end
+
+local MENU_OUTFIT = { title = "GANTI BAJU", items = {
+    { type = "sub", label = "Pakaian", sub = MENU_CLOTHES },
+    { type = "sub", label = "Aksesoris", sub = MENU_PROPS },
+    action("Baju Acak", function()
+        local p = ped()
+        for _, comp in ipairs(OUTFIT_RANDOM) do
+            local nd = call("GET_NUMBER_OF_PED_DRAWABLE_VARIATIONS", p, comp) or 0
+            if nd > 0 then
+                local d = math.random(0, nd - 1)
+                local nt = call("GET_NUMBER_OF_PED_TEXTURE_VARIATIONS", p, comp, d) or 1
+                if nt < 1 then nt = 1 end
+                call("SET_PED_COMPONENT_VARIATION", p, comp, d, math.random(0, nt - 1), 0)
+            end
+        end
+        toast("Baju diacak")
+    end),
+    action("Lepas Semua Aksesoris", function() call("CLEAR_ALL_PED_PROPS", ped()); toast("Semua aksesoris dilepas") end),
+    action("Reset ke Baju Awal", function()
+        local p = ped()
+        call("SET_PED_DEFAULT_COMPONENT_VARIATION", p)
+        call("CLEAR_ALL_PED_PROPS", p)
+        toast("Baju dikembalikan ke bawaan")
+    end),
+} }
+-- taruh "Ganti Baju" di dalam menu PEMAIN (setelah "Bersihkan Darah")
+table.insert(MENU_PLAYER.items, 11, { type = "sub", label = "Ganti Baju", sub = MENU_OUTFIT })
 
 local MENU_VEHICLE = { title = "KENDARAAN", items = {
     { type = "sub", label = "Spawn Kendaraan", sub = MENU_SPAWN },
