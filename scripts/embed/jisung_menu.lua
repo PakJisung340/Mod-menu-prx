@@ -1103,7 +1103,6 @@ end
 
 local function frame()
     local opened = false
-    text("JISUNG MENU", 0.93, 0.005, 0.26, WHITE, 140, 4, "right")
     if held(CFG.holdOpen) then
         disable(CFG.blockWhileHold)
         if not M.open and now() >= M.gate and just(CFG.pressOpen) then
