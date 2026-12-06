@@ -14,7 +14,10 @@
   Ikon PNG (seatbelt / engine) diubah jadi pixel-art 24x24 karena Velora tidak bisa
   memuat gambar atau font TTF. Font memakai font bawaan game.
 
-  Tidak ada (tidak mungkin di Velora): bar lapar/haus/mabuk/pendarahan (esx_status),
+  Urutan bar: darah > armor > nafas (stamina lari / oksigen saat menyelam) > alkohol > titik suara.
+  Alkohol diisi lewat HUD_SetAlcohol(0..100) / HUD_AddAlcohol(n) dari script lain.
+
+  Tidak ada (tidak mungkin di Velora): bar lapar/haus/pendarahan (esx_status),
   bensin (esx_LegacyFuel), nama jalan/zona, uang (&euro;), proximity pma-voice.
 
   Kontrol: X = sabuk pengaman, F7 = tampil/sembunyi HUD.
@@ -81,6 +84,10 @@ local CONFIG = {
         Width  = 25.3,        -- lebar total (HP + armor + kotak suara)
         Height = 2.5,         -- tinggi bar
     },
+
+    -- bar nafas (lari) & alkohol
+    StaminaInvert = true,     -- true = GET_PLAYER_SPRINT_STAMINA_REMAINING dianggap "terpakai" (0=penuh). Kalau bar kebalik, ubah ke false
+    AlcoholDecay  = 0.5,      -- alkohol turun per detik (0 = tidak turun sendiri)
 
     -- sembunyikan bar HP/armor ASLI GTA (yang menempel di minimap), sisakan bar HUD baru
     HideNativeBars = true,
@@ -150,6 +157,9 @@ local wasUnder = false
 local oxyTarget, dispOxy = 1.0, 1.0   -- level oksigen (0..1): target dari game & nilai yang digambar
 local oxyRefill = false              -- true = baru naik ke permukaan, bar sedang terisi lagi
 local lastAspect  = 0
+local dispStam    = 1.0          -- nafas lari (stamina) yang digambar, 0..1
+local alcohol     = 0.0          -- kadar alkohol 0..100 (diisi script lain lewat HUD_SetAlcohol / HUD_AddAlcohol)
+local alcLastMs   = 0
 
 -- ============================================================
 --  HELPER
@@ -377,6 +387,16 @@ local ICON_SRC = {
         "..###..",
         ".......",
     },
+    glass = {
+        "#######",
+        ".#####.",
+        "..###..",
+        "...#...",
+        "...#...",
+        "...#...",
+        "..###..",
+        ".#####.",
+    },
     shield = {
         "#######",
         "#######",
@@ -441,23 +461,45 @@ local function drawBigBar(l, t, w, h, pct, fr, fg, fb, icon)
     drawIcon(icon, l + bx + VX(0.5), t + by + VY(0.5), VX(1.4), VY(1.3), 249, 249, 249, 255)
 end
 
-local function drawBars(hpPct, armorPct, underwater)
+-- kotak persegi (nafas / alkohol): isi dari bawah, berkurang ke bawah (atas kosong dulu)
+local function drawSquareBar(l, t, sw, h, pct, fr, fg, fb, icon)
+    local bx, by = VX(0.2), VY(0.2)
+    local br, bg, bb = 228, 228, 228
+    rectLT(l, t, sw, by, br, bg, bb, 255)
+    rectLT(l, t + h - by, sw, by, br, bg, bb, 255)
+    rectLT(l, t, bx, h, br, bg, bb, 255)
+    rectLT(l + sw - bx, t, bx, h, br, bg, bb, 255)
+
+    local iw, ih = sw - 2 * bx, h - 2 * by
+    pct = clamp01(pct)
+    if pct > 0 then
+        local fh = ih * pct
+        rectLT(l + bx, t + by + (ih - fh), iw, fh, fr, fg, fb, 255)
+    end
+
+    -- ikon di tengah kotak
+    local icw, ich = VX(1.4), VY(1.3)
+    drawIcon(icon, l + (sw - icw) / 2, t + (h - ich) / 2, icw, ich, 249, 249, 249, 255)
+end
+
+local function drawBars(hpPct, armorPct, breathPct, alcPct)
     local B  = CONFIG.Bars
     local l0 = VX(B.Left)
     local W  = VX(B.Width)
     local H  = VY(B.Height)
     local t  = 1.0 - VY(B.Bottom) - H
+    local sq = VX(B.Height)       -- sisi kotak: lebar (x) = tinggi (y) di layar -> persegi
+    local gap = VX(0.5)
 
-    drawBigBar(l0, t, W * 0.25, H, hpPct, 241, 30, 40, "heart")
-    if underwater then
-        -- di dalam air: bar armor diganti bar oksigen (kuning)
-        drawBigBar(l0 + W * 0.26, t, W * 0.25, H, armorPct, 255, 204, 0, "oxygen")
-    else
-        drawBigBar(l0 + W * 0.26, t, W * 0.25, H, armorPct, 16, 17, 17, "shield")
-    end
+    drawBigBar(l0,              t, W * 0.25, H, hpPct,    241, 30, 40, "heart")
+    drawBigBar(l0 + W * 0.26,   t, W * 0.25, H, armorPct, 16, 17, 17,  "shield")
 
-    -- kotak suara (posisi relatif ke bar terakhir)
-    local vx = l0 + W * 0.26 + W * 0.25 + W * 0.01
+    local xs = l0 + W * 0.26 + W * 0.25 + W * 0.01
+    drawSquareBar(xs,            t, sq, H, breathPct, 60, 170, 255, "oxygen")
+    drawSquareBar(xs + sq + gap, t, sq, H, alcPct,    170, 80, 220, "glass")
+
+    -- kotak suara (titik tiga) di kanan kotak alkohol
+    local vx = xs + (sq + gap) * 2 + W * 0.005
     local bs = VY(0.7)
     local bw = VX(0.7)
     local talking = now() < talkUntil
@@ -861,6 +903,10 @@ local function updateVoice()
     end
 end
 
+-- API alkohol untuk script lain: HUD_SetAlcohol(0..100), HUD_AddAlcohol(+/-n)
+function HUD_SetAlcohol(v) alcohol = math.max(0.0, math.min(100.0, tonumber(v) or 0.0)) end
+function HUD_AddAlcohol(v) HUD_SetAlcohol(alcohol + (tonumber(v) or 0.0)) end
+
 local function drawHud(ped, inVeh, veh)
     -- dt dari GET_GAME_TIMER (GET_FRAME_TIME bisa mengembalikan 0 -> bar tidak pernah terisi)
     local t = now()
@@ -916,7 +962,29 @@ local function drawHud(ped, inVeh, veh)
     dispHealth = dispHealth + (hpT - dispHealth) * k
     dispArmor  = dispArmor  + (arT - dispArmor)  * k
 
-    drawBars(dispHealth, showOxy and dispOxy or dispArmor, showOxy)
+    -- nafas: di bawah air = oksigen, di darat = stamina lari
+    local breath
+    if showOxy then
+        breath = dispOxy
+        dispStam = 1.0
+    else
+        local st = tonumber(N.GET_PLAYER_SPRINT_STAMINA_REMAINING(N.PLAYER_ID()))
+        local target = 1.0
+        if st then
+            st = math.max(0.0, math.min(100.0, st))
+            target = CONFIG.StaminaInvert and (1.0 - st / 100.0) or (st / 100.0)
+        end
+        dispStam = dispStam + (target - dispStam) * k
+        breath = dispStam
+    end
+
+    -- alkohol: turun pelan seiring waktu
+    if alcLastMs > 0 and CONFIG.AlcoholDecay > 0 and alcohol > 0 then
+        alcohol = math.max(0.0, alcohol - CONFIG.AlcoholDecay * (t - alcLastMs) / 1000)
+    end
+    alcLastMs = t
+
+    drawBars(dispHealth, dispArmor, breath, clamp01(alcohol / 100))
     drawCompass(N.GET_ENTITY_HEADING(ped) or 0.0)
 
     if inVeh and veh then
