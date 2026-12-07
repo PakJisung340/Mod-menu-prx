@@ -90,8 +90,14 @@ local CONFIG = {
     -- arah nilai native stamina: "auto" = dideteksi sendiri saat karakter diam (penuh), "used" = 0 penuh/100 habis,
     -- "remaining" = 100 penuh/0 habis
     StaminaMode   = "auto",
-    AlcoholRise   = 6.0,      -- bar alkohol naik per detik selama efek mabuk bawaan game aktif
-    AlcoholDecay  = 0.5,      -- bar alkohol turun per detik setelah efek selesai (0 = tidak turun sendiri)
+    AlcoholRiseSeconds   = 20.0,  -- lama bar alkohol naik 0 -> 100 saat minum (makin besar = makin pelan)
+    AlcoholExpectSeconds = 60.0,  -- perkiraan total lama efek mabuk; dipelajari otomatis dari efek sebelumnya
+    AlcoholSoberDrain    = 40.0,  -- bar turun per detik begitu efek mabuk BERAKHIR (sadar): kosong <= 2,5 dtk
+    AlcoholDecay         = 0.5,   -- hanya untuk isi manual HUD_SetAlcohol/HUD_AddAlcohol (0 = tidak turun sendiri)
+
+    -- cadangan bila native stamina tidak berubah saat lari: bar dihitung sendiri
+    StaminaSimDrain = 8.0,    -- detik lari terus sampai bar habis
+    StaminaSimRegen = 6.0,    -- detik diam/jalan sampai bar penuh lagi
 
     -- sembunyikan bar HP/armor ASLI GTA (yang menempel di minimap), sisakan bar HUD baru
     HideNativeBars = true,
@@ -164,7 +170,14 @@ local lastAspect  = 0
 local dispStam    = 1.0          -- nafas lari (stamina) yang digambar, 0..1
 local alcohol     = 0.0          -- kadar alkohol 0..100 (diisi script lain lewat HUD_SetAlcohol / HUD_AddAlcohol)
 local alcLastMs   = 0
-local stamDir      = nil          -- "used" / "remaining" (hasil deteksi)
+local stamDir      = nil          -- (lama, tidak dipakai lagi)
+local stamFull     = nil          -- nilai native saat stamina penuh (diam >1,5 dtk)
+local stamFar      = 0.0          -- selisih terbesar dari nilai penuh yang pernah terbaca
+local stamIdleT    = 0.0          -- lama diam (detik)
+local stamSprintT  = 0.0          -- lama sprint berturut-turut (detik)
+local stamSeenMax  = 0.0          -- nilai native terbesar yang pernah terbaca
+local stamDead     = false        -- true = native tidak bergerak saat lari -> pakai simulasi
+local stamSim      = 1.0          -- stamina simulasi (cadangan), 0..1
 
 -- ============================================================
 --  HELPER
@@ -919,16 +932,25 @@ local function updateVoice()
 end
 
 -- API alkohol untuk script lain: HUD_SetAlcohol(0..100), HUD_AddAlcohol(+/-n)
-function HUD_SetAlcohol(v) alcohol = math.max(0.0, math.min(100.0, tonumber(v) or 0.0)) end
+local alcManual = false
+function HUD_SetAlcohol(v) alcohol = math.max(0.0, math.min(100.0, tonumber(v) or 0.0)); alcManual = true end
 function HUD_AddAlcohol(v) HUD_SetAlcohol(alcohol + (tonumber(v) or 0.0)) end
 
 -- ---------- alkohol: hanya bar, mengikuti efek mabuk BAWAAN game (tanpa menambah efek) ----------
--- Game tidak punya native "kadar mabuk". Yang bisa dibaca: modifier timecycle yang sedang aktif.
--- Efek mabuk bawaan game memakai modifier "drunk", jadi indeksnya dipelajari sekali (probe), lalu
--- tiap frame dicocokkan. Selama efek mabuk bawaan aktif bar terisi; setelah selesai bar turun pelan.
+-- Game tidak punya native "kadar mabuk". Yang bisa dibaca: modifier timecycle "drunk" yang sedang aktif.
+-- Alur bar:
+--   1) efek mabuk mulai (minum)  -> bar NAIK pelan (AlcoholRiseSeconds)
+--   2) setelah puncak            -> bar TURUN pelan, dijadwalkan habis tepat di akhir efek
+--                                   (lama efek dipelajari dari episode sebelumnya)
+--   3) efek mabuk berakhir (sadar) -> sisa bar langsung dikosongkan cepat (AlcoholSoberDrain),
+--                                   tidak ada lagi bar nyangkut setelah sadar.
 local drunkIdx    = nil
 local probeTries  = 0
 local probeNextMs = 0
+local alcActive   = false   -- efek mabuk game sedang aktif
+local alcActiveT  = 0.0     -- sudah berapa detik efek aktif
+local alcPeak     = 0.0     -- level puncak saat fase turun dimulai
+local alcExpect   = nil     -- perkiraan total lama efek (detik)
 
 local function probeDrunkIndex()
     local cur = i32(N.GET_TIMECYCLE_MODIFIER_INDEX())
@@ -947,8 +969,9 @@ local function alcoholTick()
     if dt < 0 or dt > 0.5 then dt = 0.016 end
     alcLastMs = t
 
-    if not drunkIdx and probeTries < 5 and t >= probeNextMs then
-        probeNextMs = t + 3000
+    -- cari indeks modifier "drunk" (diulang tiap 5 dtk sampai ketemu, maks 60 percobaan)
+    if not drunkIdx and probeTries < 60 and t >= probeNextMs then
+        probeNextMs = t + 5000
         if not truthy(N.IS_PAUSE_MENU_ACTIVE()) then probeDrunkIndex() end
     end
 
@@ -959,11 +982,93 @@ local function alcoholTick()
         active = (cur == drunkIdx) or (trn == drunkIdx)
     end
 
+    local riseSec = math.max(CONFIG.AlcoholRiseSeconds, 1.0)
+
     if active then
-        alcohol = math.min(100.0, alcohol + CONFIG.AlcoholRise * dt)
-    elseif CONFIG.AlcoholDecay > 0 and alcohol > 0 then
-        alcohol = math.max(0.0, alcohol - CONFIG.AlcoholDecay * dt)
+        if not alcActive then                       -- efek baru mulai (minum)
+            alcActive, alcActiveT, alcManual = true, 0.0, false
+        end
+        alcActiveT = alcActiveT + dt
+        local expect = alcExpect or CONFIG.AlcoholExpectSeconds
+        if expect < riseSec + 5.0 then expect = riseSec + 5.0 end
+
+        if alcActiveT < riseSec then
+            -- fase minum: naik pelan
+            alcohol = math.min(100.0, alcohol + (100.0 / riseSec) * dt)
+            alcPeak = alcohol
+        else
+            -- fase mulai sadar: turun pelan, habis kira-kira saat efek berakhir
+            local frac = 1.0 - (alcActiveT - riseSec) / (expect - riseSec)
+            if frac < 0.06 then frac = 0.06 end     -- sisa kecil selama efek masih ada
+            local target = alcPeak * frac
+            if alcohol > target then
+                alcohol = math.max(target, alcohol - 30.0 * dt)
+            end
+        end
+    else
+        if alcActive then                           -- efek BARU SAJA berakhir (sadar)
+            alcActive = false
+            if alcActiveT > 8.0 then                -- pelajari lama efek untuk episode berikutnya
+                alcExpect = alcExpect and (alcExpect * 0.4 + alcActiveT * 0.6) or alcActiveT
+            end
+            alcActiveT = 0.0
+        end
+        if alcManual then
+            if CONFIG.AlcoholDecay > 0 and alcohol > 0 then
+                alcohol = math.max(0.0, alcohol - CONFIG.AlcoholDecay * dt)
+            end
+        elseif alcohol > 0 then
+            alcohol = math.max(0.0, alcohol - CONFIG.AlcoholSoberDrain * dt)   -- sadar -> bar cepat habis
+        end
     end
+end
+
+-- ---------- stamina lari: baca native, kalibrasi otomatis, cadangan simulasi ----------
+-- Nilai native bisa "terpakai" (0 = penuh) atau "sisa" (penuh = angka besar), skala 0..1 atau 0..100.
+-- Nilai saat diam >1,5 dtk dianggap penuh; sisanya diukur dari selisihnya. Jika native tidak bergerak
+-- sama sekali saat lari >3 dtk, bar dihitung sendiri dari status sprint.
+local function staminaLevel(ped, dt)
+    local sprinting = truthy(N.IS_PED_SPRINTING(ped))
+    local spd = tonumber(N.GET_ENTITY_SPEED(ped)) or 0
+    local idle = (not sprinting) and spd < 0.3
+
+    stamIdleT   = idle and (stamIdleT + dt) or 0.0
+    stamSprintT = sprinting and (stamSprintT + dt) or 0.0
+
+    -- simulasi cadangan
+    if sprinting then
+        stamSim = math.max(0.0, stamSim - dt / math.max(CONFIG.StaminaSimDrain, 1.0))
+    else
+        stamSim = math.min(1.0, stamSim + dt / math.max(CONFIG.StaminaSimRegen, 1.0))
+    end
+
+    local st = tonumber(N.GET_PLAYER_SPRINT_STAMINA_REMAINING(N.PLAYER_ID()))
+    if st == nil or st ~= st or st > 1.0e6 or st < -1.0e6 then
+        return stamSim                                -- native tidak terbaca
+    end
+    if math.abs(st) > stamSeenMax then stamSeenMax = math.abs(st) end
+
+    if stamIdleT > 1.5 or stamFull == nil then
+        if stamIdleT > 1.5 or idle then stamFull = st end
+    end
+    if stamFull == nil then return stamSim end
+
+    -- skala: 0..100 kecuali terbukti hanya 0..1 setelah sprint >2,5 dtk
+    local unit = 100.0
+    if stamSprintT > 2.5 and stamSeenMax <= 1.5 then unit = 1.0 end
+
+    local d = math.abs(st - stamFull)
+    if d > stamFar then stamFar = d end
+    local range = math.max(unit, stamFar)
+
+    if stamFar >= 0.02 * unit then
+        stamDead = false                              -- native bergerak: percaya native
+    elseif stamSprintT > 3.0 then
+        stamDead = true                               -- native diam saat lari: pakai simulasi
+    end
+    if stamDead then return stamSim end
+
+    return clamp01(1.0 - d / range)
 end
 
 local function drawHud(ped, inVeh, veh)
@@ -1027,21 +1132,11 @@ local function drawHud(ped, inVeh, veh)
         breath = dispOxy
         dispStam = 1.0
     else
-        local st = tonumber(N.GET_PLAYER_SPRINT_STAMINA_REMAINING(N.PLAYER_ID()))
         local target = 1.0
-        if st then
-            st = math.max(0.0, math.min(100.0, st))
-            local mode = CONFIG.StaminaMode
-            if mode == "auto" then
-                if not stamDir and not inVeh then
-                    local spd = tonumber(N.GET_ENTITY_SPEED(ped)) or 0
-                    if spd < 0.3 then          -- diam = stamina penuh -> tahu arah nilainya
-                        if st >= 90 then stamDir = "remaining" elseif st <= 10 then stamDir = "used" end
-                    end
-                end
-                mode = stamDir or "used"
-            end
-            target = (mode == "remaining") and (st / 100.0) or (1.0 - st / 100.0)
+        if inVeh then
+            stamIdleT, stamSprintT, stamSim = 0.0, 0.0, 1.0
+        else
+            target = staminaLevel(ped, dt)
         end
         dispStam = dispStam + (target - dispStam) * k
         breath = dispStam
