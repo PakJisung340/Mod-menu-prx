@@ -874,7 +874,7 @@ local function sub(label, m) return { type = "sub", label = label, sub = m } end
 
 -- {label, model}. Model lain bisa ditambah di sini.
 local CHARS = {
-    { "Michael", "player_zero" }, { "Franklin", "player_one" }, { "Trevor", "player_two" }, { "Windah", "a_m_y_ktown_02" }, { "Jokowi", "ig_bankman" }, { "Ganjar", "ig_barry" }, { "Santri", "u_m_y_rsranger_01" }, { "Paul Walker", "s_m_m_ciasec_01" }, { "Nadeo timnas", "csb_JackHowitzer" }, { "Mauren", "g_f_y_lost_01" }, { "Pocong", "u_m_y_zombie_01" },
+    { "Michael", "player_zero" }, { "Franklin", "player_one" }, { "Trevor", "player_two" }, { "Windah", "a_m_y_ktown_02" }, { "Anak Gaul", "a_m_y_ktown_01" }, { "Jokowi", "ig_bankman" }, { "Ganjar", "ig_barry" }, { "Santri", "u_m_y_rsranger_01" }, { "Paul Walker", "s_m_m_ciasec_01" }, { "Nadeo timnas", "csb_JackHowitzer" }, { "Mauren", "g_f_y_lost_01" }, { "Pocong", "u_m_y_zombie_01" },
     { "Polisi", "s_m_y_cop_01" }, { "Polwan", "s_f_y_cop_01" }, { "Brimob", "s_m_y_swat_01" }, { "Polantas", "s_m_y_hwaycop_01" },
     { "Tentara Marinir", "s_m_y_marine_01" }, { "Pemadam Kebakaran", "s_m_y_fireman_01" },
     { "Paramedis", "s_m_m_paramedic_01" }, { "Dokter", "s_m_m_doctor_01" }, { "Satpam", "s_m_m_security_01" },
