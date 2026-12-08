@@ -98,6 +98,7 @@ local CONFIG = {
     -- cadangan bila native stamina tidak berubah saat lari: bar dihitung sendiri
     StaminaSimDrain = 8.0,    -- detik lari terus sampai bar habis
     StaminaSimRegen = 6.0,    -- detik diam/jalan sampai bar penuh lagi
+    StaminaRecover  = 0.30,   -- setelah habis, sprint baru boleh lagi saat bar >= 30%
 
     -- sembunyikan bar HP/armor ASLI GTA (yang menempel di minimap), sisakan bar HUD baru
     HideNativeBars = true,
@@ -178,6 +179,7 @@ local stamSprintT  = 0.0          -- lama sprint berturut-turut (detik)
 local stamSeenMax  = 0.0          -- nilai native terbesar yang pernah terbaca
 local stamDead     = false        -- true = native tidak bergerak saat lari -> pakai simulasi
 local stamSim      = 1.0          -- stamina simulasi (cadangan), 0..1
+local stamExhaust  = false        -- true = nafas habis -> sprint diblokir sampai pulih
 
 -- ============================================================
 --  HELPER
@@ -1140,6 +1142,20 @@ local function drawHud(ped, inVeh, veh)
         end
         dispStam = dispStam + (target - dispStam) * k
         breath = dispStam
+
+        -- bar nafas hanya tampilan; game tidak ikut berhenti. Paksa: habis -> tidak bisa sprint
+        -- sampai pulih ke StaminaRecover (histeresis supaya tidak kedip lari-jalan-lari).
+        if inVeh or _G.JISUNG_INF_STAMINA then
+            stamExhaust = false
+        elseif target <= 0.02 then
+            stamExhaust = true
+        elseif target >= CONFIG.StaminaRecover then
+            stamExhaust = false
+        end
+        if stamExhaust then
+            N.DISABLE_CONTROL_ACTION(0, 21, true)          -- 21 = INPUT_SPRINT
+            N.SET_PED_MAX_MOVE_BLEND_RATIO(ped, 2.0)       -- 2.0 = lari biasa, 3.0 = sprint
+        end
     end
 
     drawBars(dispHealth, dispArmor, breath, clamp01(alcohol / 100), showOxy and "water" or "oxygen")
