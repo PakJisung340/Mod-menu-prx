@@ -471,7 +471,7 @@ local VEH_CATS = {
         {"Taksi","taxi"}, {"Truk Sampah","trash"}, {"Flatbed","flatbed"}, {"Derek","towtruck"}, {"Hauler","hauler"},
         {"Phantom","phantom"}, {"Packer","packer"}, {"Mixer","mixer"}, {"Rubble","rubble"}, {"Dump","dump"},
         {"Mule","mule"}, {"Benson","benson"}, {"Pounder","pounder"}, {"Forklift","forklift"}, {"Traktor","tractor"} } },
-    { "Kendaraan Mod", { {"Fortuner old","gresley"}, {"BMW m4","sultanrs"}, {"Mobil tahu bulat","bodhi2"}, {"Avanza","rocoto"}, {"Dump truck","mule2"}, {"Honda brio","blista"}, {"Honda vario","faggio"}, {"Sinar jaya","airbus"}, {"Pajero","baller"}, {"Scooter","daemon"}, {"Ninja zx","bati"}, {"Bus Malika","bus"}, {"Aerox","faggio2"}, {"Becak","bmx"}, {"Civic fd","asea"}, {"Honda crf","sanchez2"}, {"Fortuner","cavalcade"}, {"Innova reborn","cavalcade2"}, {"Supra fit","pcj"}, {"Mazda Polisi","police3"}, {"DAPC wolf","police"}, {"Ninja rr","carbonrs"}, {"Rx king","enduro"}, {"Truk1","biff"}, {"Truk2","benson"}, {"Nmax","bagger"}, {"Angkot","tourbus"}, {"Bus agra mas","coach"}, {"Taxi","taxi"}, {"Satria fu","bf400"}, {"Granmax","landstalker"}, {"Fortuner GR","castigator"}, {"Triton polisi","police2"}, {"Motor polisi","policeb"}, {"Barracuda","riot"}, {"Truk Polisi","barracks"}, {"Fizr standar","akuma"}, {"Cb kuning","sanchez"}, {"Ambulan","ambulance"}, {"Fixter","fixter"}, {"Honda PCX","vindicator"}, {"Sepeda Ontel","cruiser"} } },
+    { "Kendaraan Mod", { {"Fortuner old","gresley"}, {"BMW M4","sultanrs"}, {"Mobil tahu bulat","bodhi2"}, {"Avanza","rocoto"}, {"Dump truck","mule2"}, {"Honda brio","blista"}, {"Honda vario","faggio"}, {"Sinar jaya","airbus"}, {"Pajero","baller"}, {"Scooter","daemon"}, {"Ninja zx","bati"}, {"Bus Malika","bus"}, {"Aerox","faggio2"}, {"Becak","bmx"}, {"Civic fd","asea"}, {"Honda crf","sanchez2"}, {"Fortuner","cavalcade"}, {"Innova reborn","cavalcade2"}, {"Supra fit","pcj"}, {"Mazda Polisi","police3"}, {"DAPC wolf","police"}, {"Ninja rr","carbonrs"}, {"Rx king","enduro"}, {"Truk1","biff"}, {"Truk2","benson"}, {"Nmax","bagger"}, {"Angkot","tourbus"}, {"Bus agra mas","coach"}, {"Taxi","taxi"}, {"Satria fu","bf400"}, {"Granmax","landstalker"}, {"Fortuner GR","castigator"}, {"Triton polisi","police2"}, {"Motor polisi","policeb"}, {"Barracuda","riot"}, {"Truk Polisi","barracks"}, {"Fizr standar","akuma"}, {"Cb kuning","sanchez"}, {"Ambulan","ambulance"}, {"Fixter","fixter"}, {"Honda PCX","vindicator"}, {"Sepeda Ontel","cruiser"} } },
 }
 
 local MENU_SPAWN = { title = "SPAWN KENDARAAN", items = {} }
@@ -1077,6 +1077,7 @@ local function tickFeatures()
     if F.god then call("SET_PLAYER_INVINCIBLE", pl, true) end
     if F.nowanted and (call("GET_PLAYER_WANTED_LEVEL", pl) or 0) > 0 then call("CLEAR_PLAYER_WANTED_LEVEL", pl) end
     if F.stamina then call("RESTORE_PLAYER_STAMINA", pl, 1.0) end
+    JISUNG_INF_STAMINA = F.stamina and true or false   -- dibaca hud.lua: stamina tak terbatas = jangan blokir sprint
     if F.superjump then call("SET_SUPER_JUMP_THIS_FRAME", pl) end
     if F.fastrun then call("SET_RUN_SPRINT_MULTIPLIER_FOR_PLAYER", pl, 1.49) end
     if F.invisible then call("SET_ENTITY_VISIBLE", p, false, false) end
