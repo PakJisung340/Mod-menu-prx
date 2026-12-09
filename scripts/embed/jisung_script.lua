@@ -1355,7 +1355,7 @@ local function createBilliards()
         -- cfx.re) buat dengerin & cari nama name/set lain yang lebih pas,
         -- lalu tinggal ganti value-nya di sini -- tidak perlu ubah kode lain.
         soundEnabled = true,
-        soundDebug   = true,  -- tampilkan status suara di layar (set false kalau sudah beres)
+        soundDebug   = false, -- true = tampilkan status suara/bank di layar (buat debug)
         soundDebugMax = 12,
         soundRange   = 20.0, -- jarak (unit dunia) suara masih kedengaran sebelum hilang total
         -- SUARA ASLI BILYAR GTA V: bank script "SCRIPT\\BILLIARD" (billiard.awc).
@@ -2004,6 +2004,11 @@ local function createBilliards()
         bankTries = bankTries + 1
         for i, nm in ipairs(CFG.audioBankNames or {}) do
             local ok, res = pcall(function() return N.REQUEST_SCRIPT_AUDIO_BANK(nm, false, -1) end)
+            if ok and not res then
+                -- jalur cadangan: sebagian bank "SCRIPT\\..." bisa lewat jalur ambient
+                local ok2, res2 = pcall(function() return N.REQUEST_AMBIENT_AUDIO_BANK(nm, false, -1) end)
+                if ok2 and res2 then ok, res = true, true end
+            end
             if not ok then
                 sndDbg("REQUEST bank '" .. nm .. "' ERROR: " .. tostring(res))
             elseif res then
@@ -2027,20 +2032,20 @@ local function createBilliards()
         if not CFG.soundEnabled then return end
         local s = CFG.sounds[category]
         if not s then return end
-        local name, set = s.name, s.set
-        local usingFallback = false
-        if not ensureBank() and s.fallback then
-            name, set = s.fallback.name, s.fallback.set
-            usingFallback = true
-        end
+        local confirmed = ensureBank()
+        -- Sound asli SELALU dicoba (kalau bank sebenarnya sudah resident walau
+        -- return REQUEST belum true, tetap bunyi). Suara cadangan UI hanya
+        -- ditambah kalau bank belum terkonfirmasi.
         local ok, err = pcall(function()
-            N.PLAY_SOUND_FROM_COORD(-1, name, wx, wy, wz, set or 0, false, math.floor(CFG.soundRange), false)
+            N.PLAY_SOUND_FROM_COORD(-1, s.name, wx, wy, wz, s.set or 0, false, math.floor(CFG.soundRange), false)
         end)
-        if not ok then
-            sndDbg(category .. " PLAY ERROR: " .. tostring(err))
-        else
-            sndDbg(category .. " -> " .. name .. (usingFallback and " (FALLBACK)" or ""))
+        if not ok then sndDbg(category .. " PLAY ERROR: " .. tostring(err)) end
+        if not confirmed and s.fallback then
+            pcall(function()
+                N.PLAY_SOUND_FROM_COORD(-1, s.fallback.name, wx, wy, wz, s.fallback.set or 0, false, math.floor(CFG.soundRange), false)
+            end)
         end
+        sndDbg(category .. " -> " .. s.name .. (confirmed and "" or " (bank belum terkonfirmasi)"))
     end
     -- Dipanggil dari ballsCollide() tiap ada tumbukan bola-ke-bola. impactSpeed
     -- = kecepatan relatif sepanjang garis normal tumbukan -- dipakai CUMA buat
