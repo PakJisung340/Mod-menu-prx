@@ -1356,20 +1356,24 @@ local function createBilliards()
         -- lalu tinggal ganti value-nya di sini -- tidak perlu ubah kode lain.
         soundEnabled = true,
         soundRange   = 20.0, -- jarak (unit dunia) suara masih kedengaran sebelum hilang total
+        -- SUARA ASLI BILYAR GTA V: bank script "SCRIPT\\BILLIARD" (billiard.awc).
+        -- Nama sound di bawah = wrapper "*_MASTER" dari sounds_dat54.rel (tiap
+        -- MASTER memilih acak antar variasi wave-nya: IMPACT_01..05, CUE_01..03,
+        -- POCKET_DROP_01..03, BUMPER). audioRef/soundset = 0 karena sound ini
+        -- ada langsung di bank script, bukan di soundset UI.
+        -- Nama bank yang dicoba berurutan sampai salah satu berhasil dimuat.
+        audioBankNames = { "BILLIARD", "SCRIPT/BILLIARD", "SCRIPT\\BILLIARD" },
         sounds = {
-            -- "hit" diganti dari "SELECT" (bunyinya nge-bass/nge-boom, kedengaran
-            -- kayak ledakan kecil) ke "NAV_LEFT_RIGHT" -- ini bunyi UI paling
-            -- pendek & "tock" yang ada di soundset ini, jauh lebih deket ke bunyi
-            -- klik bola bilyar ketimbang SELECT. Tetap WAJIB kamu tes in-game --
-            -- kalau masih kurang pas, tinggal ganti ke salah satu kandidat di
-            -- baris komentar bawah ini (tinggal hapus tanda "--" di depannya,
-            -- lalu comment ulang baris yang aktif sekarang):
-            hit     = { name = "NAV_LEFT_RIGHT",    set = "HUD_FRONTEND_DEFAULT_SOUNDSET" }, -- tumbukan bola-ke-bola
-            -- hit = { name = "NAV_UP_DOWN",        set = "HUD_FRONTEND_DEFAULT_SOUNDSET" }, -- kandidat 2: klik lebih tumpul
-            -- hit = { name = "Nav_left_right",     set = "HUD_AMMO_SOUNDSET" },             -- kandidat 3: soundset beda, coba kalau 2 di atas kurang pas
-            cushion = { name = "Hover",             set = "HUD_FRONTEND_DEFAULT_SOUNDSET" }, -- bola kena bantalan/pinggir meja
-            cue     = { name = "WAYPOINT_SET",      set = "HUD_FRONTEND_DEFAULT_SOUNDSET" }, -- stik nyodok bola cue
-            pocket  = { name = "CHECKPOINT_NORMAL", set = "HUD_MINI_GAME_SOUNDSET" },        -- bola masuk lubang
+            hit     = { name = "BILLIARD_BALL_IMPACT_MASTER", set = 0,
+                        fallback = { name = "NAV_LEFT_RIGHT", set = "HUD_FRONTEND_DEFAULT_SOUNDSET" } }, -- bola ke bola
+            cushion = { name = "BILLIARD_BUMPER_MASTER",      set = 0,
+                        fallback = { name = "Hover", set = "HUD_FRONTEND_DEFAULT_SOUNDSET" } },          -- bola kena bantalan
+            cue     = { name = "BILLIARD_BALL_CUE_MASTER",    set = 0,
+                        fallback = { name = "WAYPOINT_SET", set = "HUD_FRONTEND_DEFAULT_SOUNDSET" } },   -- stik nyodok bola putih
+            pocket  = { name = "BILLIARD_POCKET_DROP_MASTER", set = 0,
+                        fallback = { name = "CHECKPOINT_NORMAL", set = "HUD_MINI_GAME_SOUNDSET" } },     -- bola masuk lubang
+            -- Tersedia juga di bank (belum dipakai di fisika):
+            --   BILLIARD_BALL_BREAK_MASTER (break shot), BILLIARD_BALL_ROLL_MASTER (bola menggelinding)
         },
         -- Ambang kecepatan MINIMUM biar bunyi (di bawah ini = senggolan halus,
         -- sengaja tetap senyap) + cooldown per-kategori (cegah numpuk kalau
@@ -1978,12 +1982,37 @@ local function createBilliards()
     -- Dibungkus pcall supaya kalau nama sound/set-nya ternyata salah/tidak
     -- ada (native GTA biasanya diam saja kalau nama salah, tapi jaga-jaga),
     -- minigame tetap jalan normal alih-alih error/crash.
+    -- Bank audio bilyar: REQUEST_SCRIPT_AUDIO_BANK itu async (return true kalau
+    -- sudah siap), jadi dipanggil lagi tiap ada event sampai berhasil. Selama
+    -- belum siap, dipakai suara cadangan (fallback) di CFG.sounds.
+    local bankLoaded = false
+    local function ensureBank()
+        if bankLoaded then return true end
+        for _, nm in ipairs(CFG.audioBankNames or {}) do
+            local ok, res = pcall(function() return N.REQUEST_SCRIPT_AUDIO_BANK(nm, false, -1) end)
+            if ok and res then
+                bankLoaded = true
+                notify("~g~[Billiards] Audio bank bilyar dimuat: " .. nm)
+                return true
+            end
+        end
+        return false
+    end
+    local function releaseBank()
+        if not bankLoaded then return end
+        bankLoaded = false
+        pcall(function() N.RELEASE_SCRIPT_AUDIO_BANK() end)
+    end
     local function playNativeSound(category, wx, wy, wz)
         if not CFG.soundEnabled then return end
         local s = CFG.sounds[category]
         if not s then return end
+        local name, set = s.name, s.set
+        if not ensureBank() and s.fallback then
+            name, set = s.fallback.name, s.fallback.set
+        end
         pcall(function()
-            N.PLAY_SOUND_FROM_COORD(-1, s.name, wx, wy, wz, s.set, false, CFG.soundRange, false)
+            N.PLAY_SOUND_FROM_COORD(-1, name, wx, wy, wz, set or 0, false, CFG.soundRange, false)
         end)
     end
     -- Dipanggil dari ballsCollide() tiap ada tumbukan bola-ke-bola. impactSpeed
@@ -3061,6 +3090,7 @@ local function createBilliards()
         local p = ped()
         ncall("CLEAR_PED_TASKS_IMMEDIATELY", p)
         state.running = true
+        ensureBank() -- mulai muat bank suara bilyar (async)
         state.lastTime = now()
         state.phase = "aim"
         state.meterValue = 0.0
@@ -3074,6 +3104,7 @@ local function createBilliards()
     function Billiards.Stop()
         if not state.running then return end
         state.running = false
+        releaseBank()
         destroyAimCam()
         destroyCueStick()
         -- DAUR ULANG (BARU): sebelumnya di sini SEMUA entity bola langsung
