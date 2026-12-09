@@ -1355,6 +1355,8 @@ local function createBilliards()
         -- cfx.re) buat dengerin & cari nama name/set lain yang lebih pas,
         -- lalu tinggal ganti value-nya di sini -- tidak perlu ubah kode lain.
         soundEnabled = true,
+        soundDebug   = true,  -- tampilkan status suara di layar (set false kalau sudah beres)
+        soundDebugMax = 12,
         soundRange   = 20.0, -- jarak (unit dunia) suara masih kedengaran sebelum hilang total
         -- SUARA ASLI BILYAR GTA V: bank script "SCRIPT\\BILLIARD" (billiard.awc).
         -- Nama sound di bawah = wrapper "*_MASTER" dari sounds_dat54.rel (tiap
@@ -1986,19 +1988,37 @@ local function createBilliards()
     -- sudah siap), jadi dipanggil lagi tiap ada event sampai berhasil. Selama
     -- belum siap, dipakai suara cadangan (fallback) di CFG.sounds.
     local bankLoaded = false
+    -- DIAGNOSTIK SUARA: Velora.Print cuma nulis ke log (tidak tampil di layar),
+    -- jadi status suara ditampilkan lewat native.notify (layar PS4) kalau ada.
+    -- Dibatasi sndDbgMax pesan supaya layar tidak penuh. Matikan: soundDebug=false.
+    local sndDbgCount = 0
+    local function sndDbg(msg)
+        if not CFG.soundDebug or sndDbgCount >= (CFG.soundDebugMax or 12) then return end
+        sndDbgCount = sndDbgCount + 1
+        if native and native.notify then pcall(native.notify, "[SND] " .. msg)
+        else notify("[SND] " .. msg) end
+    end
+    local bankTries = 0
     local function ensureBank()
         if bankLoaded then return true end
-        for _, nm in ipairs(CFG.audioBankNames or {}) do
+        bankTries = bankTries + 1
+        for i, nm in ipairs(CFG.audioBankNames or {}) do
             local ok, res = pcall(function() return N.REQUEST_SCRIPT_AUDIO_BANK(nm, false, -1) end)
-            if ok and res then
+            if not ok then
+                sndDbg("REQUEST bank '" .. nm .. "' ERROR: " .. tostring(res))
+            elseif res then
                 bankLoaded = true
-                notify("~g~[Billiards] Audio bank bilyar dimuat: " .. nm)
+                sndDbg("bank OK: " .. nm .. " (percobaan " .. bankTries .. ")")
                 return true
             end
+        end
+        if bankTries == 1 or bankTries == 120 then
+            sndDbg("bank belum siap (percobaan " .. bankTries .. ")")
         end
         return false
     end
     local function releaseBank()
+        bankTries = 0
         if not bankLoaded then return end
         bankLoaded = false
         pcall(function() N.RELEASE_SCRIPT_AUDIO_BANK() end)
@@ -2008,12 +2028,19 @@ local function createBilliards()
         local s = CFG.sounds[category]
         if not s then return end
         local name, set = s.name, s.set
+        local usingFallback = false
         if not ensureBank() and s.fallback then
             name, set = s.fallback.name, s.fallback.set
+            usingFallback = true
         end
-        pcall(function()
-            N.PLAY_SOUND_FROM_COORD(-1, name, wx, wy, wz, set or 0, false, CFG.soundRange, false)
+        local ok, err = pcall(function()
+            N.PLAY_SOUND_FROM_COORD(-1, name, wx, wy, wz, set or 0, false, math.floor(CFG.soundRange), false)
         end)
+        if not ok then
+            sndDbg(category .. " PLAY ERROR: " .. tostring(err))
+        else
+            sndDbg(category .. " -> " .. name .. (usingFallback and " (FALLBACK)" or ""))
+        end
     end
     -- Dipanggil dari ballsCollide() tiap ada tumbukan bola-ke-bola. impactSpeed
     -- = kecepatan relatif sepanjang garis normal tumbukan -- dipakai CUMA buat
@@ -3219,6 +3246,7 @@ local function createBilliards()
                     updateCuePlacement(delta)
                 end
             end
+            if not bankLoaded then ensureBank() end
             updatePhysics(delta)
             -- Bola putih baru saja masuk lubang barusan (checkPockets sudah
             -- menonaktifkan & menyembunyikannya di dalam updatePhysics) -- ganti
