@@ -114,7 +114,11 @@ local CONFIG = {
     -- jeda (ms) setelah radar pertama kali tampil sebelum script menyentuh scaleform "minimap"
     -- (dipercepat dari 1500 supaya bar HP/armor bawaan tidak terlihat lama. Kalau minimap jadi
     -- kosong/blank saat baru masuk game, naikkan lagi ke 1500)
-    NativeBarsDelayMs = 600,
+    NativeBarsDelayMs = 800,
+    -- jeda (ms) dari layar siap / radar muncul sampai minimap "dicolek" (bigmap 1 frame). Colek SELALU
+    -- terjadi sebelum bar bawaan disembunyikan. Kalau minimap masih hitam, naikkan (mis. 800) dan
+    -- naikkan NativeBarsDelayMs juga (mis. 1500).
+    RadarKickDelayMs = 500,
 
     -- "key"    = titik hijau selama tombol TalkKey ditahan (untuk single player: native tidak bisa
     --            membaca mic, dan NETWORK_IS_PLAYER_TALKING malah membaca suara karakter/NPC)
@@ -732,8 +736,32 @@ local function seatbeltCore(ped, veh)
     end
 end
 
-local lastRadarShow = nil
-local lastShownApplied = nil   -- status radar yang TERAKHIR kita terapkan (true = tampil) -- buat deteksi diubah script lain
+-- ============================================================
+--  RADAR / MINIMAP + SEMBUNYIKAN BAR HP/STAMINA BAWAAN GTA  (ditulis ulang)
+-- ============================================================
+-- Penyebab minimap blank hitam di versi lama:
+--   1. Radar muncul lagi (habis Mode Sinematik / pause / loading) tapi minimap tidak "dicolek" ulang,
+--      karena HUD tidak melihat radar sempat mati (frame() berhenti saat Mode Sinematik).
+--   2. IS_RADAR_HIDDEN dipakai untuk mendeteksi radar "muncul baru". Kalau native itu mengembalikan true
+--      karena sebab lain, radar dianggap baru muncul TIAP frame -> colek bigmap terus-menerus dan timer
+--      jeda ke-reset terus (minimap hitam, bar bawaan tidak pernah berhasil disembunyikan).
+--   3. scaleform "minimap" disentuh (SETUP_HEALTH_ARMOUR) sebelum minimap siap / sebelum di-refresh.
+-- Sekarang urutannya tetap dan tidak bergantung IS_RADAR_HIDDEN:
+--   radar tampil -> tunggu layar siap -> colek minimap (bigmap 1 frame) -> request scaleform
+--   -> baru SETUP_HEALTH_ARMOUR 3 dipanggil TIAP frame (bar bawaan hilang permanen).
+-- DISPLAY_RADAR dipanggil tiap frame (tanpa cache), jadi script lain tidak bisa mematikan minimap diam-diam.
+
+local mmHandle     = nil
+local mmLastReq    = 0
+local mmRefreshAt  = 0
+local mmStage      = 0      -- 0 radar mati | 1 tunggu jeda | 2 tunggu scaleform | 3 tunggu colek selesai | 4 aktif
+local mmKickAt     = 0      -- kapan colek minimap dijadwalkan (0 = tidak ada)
+local mmWasBlocked = false
+local radarVisible = false  -- status radar yang KITA terapkan di frame terakhir
+
+local function validHandle(h)
+    return tonumber(h) ~= nil and tonumber(h) ~= 0
+end
 
 -- masa pemanasan: true selama minimap bawaan masih perlu waktu untuk siap setelah masuk game
 local function warmupActive()
@@ -746,132 +774,122 @@ local function warmupActive()
     return readyFrames < need
 end
 
+-- layar belum siap: pause menu / loading / fade. Minimap bawaan sedang di-reset game.
+local function screenBlocked()
+    if truthy(N.IS_PAUSE_MENU_ACTIVE()) then return true end
+    if truthy(N.GET_IS_LOADING_SCREEN_ACTIVE()) then return true end
+    local faded = N.IS_SCREEN_FADED_IN()
+    if faded ~= nil and not truthy(faded) then return true end
+    return false
+end
+
 local function updateRadar(inVeh, veh, warm)
     local t = now()
-    if warm then
-        N.DISPLAY_RADAR(true)
-        radarOnSince = radarOnSince or t
-        radarWasOn = true
-        lastRadarShow = nil
-        lastShownApplied = nil
-        return
-    end
-    local want = (inVeh and hudShown) and true or false
-    if CONFIG.RadarAlways then want = true end
-    -- Script lain (mis. Mode Sinematik) bisa menyalakan radar lagi -> minimap + bar HP/armor bawaan muncul
-    -- dan cache di bawah membuat kita tidak pernah mematikannya lagi. Kalau status radar sebenarnya
-    -- beda dari yang terakhir kita terapkan, abaikan cache dan terapkan ulang.
-    local force = false
-    if lastShownApplied ~= nil then
-        local hid = N.IS_RADAR_HIDDEN()
-        if hid ~= nil and (not truthy(hid)) ~= lastShownApplied then
-            force = true
-            if truthy(hid) then radarWasOn = false end   -- radar dimatikan script lain -> colek minimap saat tampil lagi
-        end
-    end
-    if not force and t - lastRadar < 1000 and want == lastRadarShow then return end
-    lastRadar = t
-
-    local show = false
-    if want then
+    local show
+    if warm or CONFIG.RadarAlways then
         show = true
-        if not CONFIG.RadarAlways and veh and truthy(N.DOES_ENTITY_EXIST(veh)) and noRadarHash[u32(N.GET_ENTITY_MODEL(veh))] then
+    else
+        show = (inVeh and hudShown) and true or false
+        if show and veh and truthy(N.DOES_ENTITY_EXIST(veh)) and noRadarHash[u32(N.GET_ENTITY_MODEL(veh))] then
             show = false
         end
     end
-    lastRadarShow = want
-    lastShownApplied = show
-    N.DISPLAY_RADAR(show)
+
+    N.DISPLAY_RADAR(show)                 -- tiap frame, tanpa cache
+
     if show then
-        -- JISUNG FIX (minimap blank hitam saat masuk kendaraan LAGI): tiap radar muncul kembali setelah
-        -- disembunyikan (jalan kaki), ulangi jeda NativeBarsDelayMs sebelum script menyentuh scaleform
-        -- "minimap" dan colek minimap supaya tergambar ulang. Dulu ini hanya berlaku sekali (pertama
-        -- kali), jadi masuk kendaraan kedua kali scaleform langsung disentuh saat minimap belum siap.
-        if not radarWasOn then
-            radarWasOn = true
+        if not radarWasOn then            -- radar BARU muncul (pertama kali / habis disembunyikan)
+            radarWasOn   = true
             radarOnSince = t
-            radarKick = 3
+            mmStage      = 1
+            mmKickAt     = t + (tonumber(CONFIG.RadarKickDelayMs) or 500)
         end
     else
-        radarWasOn = false
+        radarWasOn   = false
         radarOnSince = nil
+        mmStage      = 0
+        mmKickAt     = 0
     end
+    radarVisible = show
 end
 
--- dipanggil script lain (Mode Sinematik) setelah mengubah radar: paksa HUD menerapkan ulang status radar
+-- dipanggil script lain: paksa urutan "radar baru muncul" diulang (colek + sembunyikan bar lagi)
 _G.HudResync = function()
-    lastRadarShow = nil
-    lastShownApplied = nil
-    lastRadar = 0
+    radarWasOn = false
 end
 
--- toggle peta besar singkat (2 frame) lalu kembali normal; memaksa minimap menggambar ulang
-local function radarKickTick()
-    if radarKick <= 0 then return end
-    N.SET_BIGMAP_ACTIVE(radarKick > 1, false)
-    radarKick = radarKick - 1
-end
-
--- ---------- bar HP/armor bawaan GTA ----------
--- Posisi minimap TIDAK diubah (supaya minimap tidak blank). Hanya bar HP/armor bawaan disembunyikan.
-local mmHandle  = nil
-local mmLastReq = 0
-
-local function validHandle(h)
-    return tonumber(h) ~= nil and tonumber(h) ~= 0
-end
-
-local mmPrevVisible = false
-local mmEverApplied = false   -- sudah pernah sukses menyembunyikan bar? (setelah itu TIDAK ada jeda lagi)
-local mmRefreshAt   = 0      -- kapan terakhir handle minimap diminta ulang (penyegaran berkala)
-
--- Bar HP/armor/nafas bawaan GTA digambar oleh scaleform "minimap". SETUP_HEALTH_ARMOUR 3 harus dipanggil
--- TIAP frame selagi radar tampil, tanpa terlewat satu frame pun, kalau tidak bar asli sempat muncul.
--- JISUNG FIX (bar muncul tiba-tiba): fungsi ini sekarang dipanggil dari onFrame() di luar frame()/pcall HUD,
--- jadi tidak ikut terlewat saat Mode Sinematik aktif atau ada error di bagian HUD lain. Jeda
--- NativeBarsDelayMs hanya berlaku sampai penyembunyian PERTAMA berhasil (cegah minimap blank saat baru
--- masuk game); setelah itu bar disembunyikan di frame yang sama radar tampil. Handle minimap juga
--- disegarkan tiap 3 detik supaya handle basi (habis pause/respawn/loading) tidak membuat bar lolos.
-local function nativeHudTick(radarOn)
-    if not CONFIG.HideNativeBars then return end
-    local visible = radarOn
-    if not visible then
-        local hid = N.IS_RADAR_HIDDEN()
-        visible = (hid ~= nil and not truthy(hid))
-    end
-    if not visible then
-        mmPrevVisible = false
-        return
-    end
+-- Dipanggil dari onFrame() TIAP frame, di luar frame()/pcall HUD, supaya tidak ada frame yang terlewat.
+local function radarMaintain()
     local t = now()
-    if not radarOnSince then radarOnSince = t end
-    if not mmEverApplied and t - radarOnSince < (tonumber(CONFIG.NativeBarsDelayMs) or 0) then return end
 
-    if not mmPrevVisible or t - mmRefreshAt > 3000 then
-        mmPrevVisible = true
+    -- colek yang sedang berjalan: 2 frame (bigmap aktif lalu normal) -> minimap menggambar ulang
+    if radarKick > 0 then
+        N.SET_BIGMAP_ACTIVE(radarKick > 1, false)
+        radarKick = radarKick - 1
+    end
+
+    if screenBlocked() then
+        mmWasBlocked = true
+        if mmStage > 0 and mmStage < 4 then radarOnSince = t end     -- hitung jeda dari saat layar siap
+        return
+    elseif mmWasBlocked then                                         -- layar baru siap lagi
+        mmWasBlocked = false
+        mmKickAt = t + (tonumber(CONFIG.RadarKickDelayMs) or 500)
+        mmRefreshAt = 0
+    end
+
+    if not radarVisible then return end
+
+    -- jadwal colek
+    if mmKickAt ~= 0 and t >= mmKickAt and radarKick == 0 then
+        mmKickAt = 0
+        radarKick = 2
+    end
+
+    if not CONFIG.HideNativeBars then return end
+
+    -- tahap 1: tunggu jeda sejak radar tampil
+    if mmStage == 1 then
+        if t - (radarOnSince or t) < (tonumber(CONFIG.NativeBarsDelayMs) or 0) then return end
+        mmStage = 2
+    end
+
+    -- tahap 2: minta handle scaleform "minimap" dan tunggu sampai loaded
+    if mmStage == 2 then
+        if t - mmLastReq > 300 then
+            mmLastReq = t
+            local h = N.REQUEST_SCALEFORM_MOVIE("minimap")
+            if validHandle(h) then mmHandle = h end
+        end
+        if not validHandle(mmHandle) then return end
+        local loaded = N.HAS_SCALEFORM_MOVIE_LOADED(mmHandle)
+        if loaded ~= nil and not truthy(loaded) then return end
+        mmRefreshAt = t
+        mmStage = 3
+    end
+
+    -- tahap 3: pastikan colek minimap sudah selesai SEBELUM menyentuh scaleform
+    if mmStage == 3 then
+        if mmKickAt ~= 0 or radarKick > 0 then return end
+        mmStage = 4
+    end
+
+    -- tahap 4: sembunyikan bar HP/armor/oksigen bawaan, TIAP frame
+    if t - mmRefreshAt > 3000 then          -- segarkan handle berkala (handle basi habis respawn dll)
         mmRefreshAt = t
         local h = N.REQUEST_SCALEFORM_MOVIE("minimap")
         if validHandle(h) then mmHandle = h end
-        mmLastReq = t
     end
-
-    if not validHandle(mmHandle) then
-        if t - mmLastReq > 300 then
-            mmLastReq = t
-            mmHandle = N.REQUEST_SCALEFORM_MOVIE("minimap")
-        end
-        return
-    end
+    if not validHandle(mmHandle) then mmStage = 2; return end
     local loaded = N.HAS_SCALEFORM_MOVIE_LOADED(mmHandle)
     if loaded ~= nil and not truthy(loaded) then return end
 
     if truthy(N.BEGIN_SCALEFORM_MOVIE_METHOD(mmHandle, "SETUP_HEALTH_ARMOUR")) then
         N.SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT(3)
         N.END_SCALEFORM_MOVIE_METHOD()
-        mmEverApplied = true
     else
-        mmHandle = nil          -- handle basi -> minta ulang di frame berikutnya
-        mmLastReq = 0
+        mmHandle = nil                      -- handle basi -> ulang dari tahap 2
+        mmStage = 2
     end
 end
 
@@ -1209,8 +1227,7 @@ local function frame()
 
     local warm = warmupActive()
     updateRadar(inVeh, veh, warm)
-    radarKickTick()
-    -- bar HP/armor bawaan disembunyikan dari onFrame() (lihat nativeHudTick), bukan di sini
+    -- bar HP/armor bawaan disembunyikan dari onFrame() (lihat radarMaintain), bukan di sini
     updateVoice()
     alcoholTick()
 
@@ -1241,9 +1258,15 @@ end
 local prevOnFrame = onFrame
 function onFrame()
     if prevOnFrame then prevOnFrame() end
-    -- Selalu dijalankan (terpisah dari HUD buatan): Mode Sinematik / error HUD tidak boleh melewatkan frame
-    pcall(nativeHudTick, lastShownApplied == true)
-    if _G.CinemaActive then return end          -- Mode Sinematik: HUD buatan disembunyikan
+    if _G.CinemaActive then
+        -- Mode Sinematik mengatur radar sendiri. Begitu keluar, minimap dianggap "baru muncul"
+        -- sehingga dicolek ulang (ini yang dulu terlewat -> minimap hitam setelah sinematik).
+        if radarKick > 0 then pcall(N.SET_BIGMAP_ACTIVE, false, false); radarKick = 0 end
+        radarWasOn, radarVisible, mmStage, mmKickAt = false, false, 0, 0
+        return                                  -- HUD buatan disembunyikan
+    end
+    -- Selalu dijalankan (terpisah dari HUD buatan): error di HUD tidak boleh melewatkan frame
+    pcall(radarMaintain)
     local ok, err = pcall(frame)
     if not ok then
         err = tostring(err)
