@@ -7196,6 +7196,12 @@ local function createPolisi()
           * Razia     : pasang pos razia (cone + blip), kendaraan lewat terjaring & antre diperiksa
           * Laka Lantas: laporan dispatch / simulasi, lalu amankan TKP -> periksa korban ->
                         ambulans -> keterangan -> olah TKP -> derek -> Laporan Polisi
+          * Speed Gun : radar kecepatan, hentikan target -> tilang dengan kecepatan terukur
+          * Tes Alkohol / TNKB : di menu tilang & pemeriksaan surat
+          * Gatur     : mengatur lalu lintas di persimpangan
+        FITUR PDH: Cek Identitas Warga (KTP/DPO) dan Cek Plat Nomor (ERI)
+        FITUR PDL: Razia Geledah Warga (miras / senjata tajam / narkotika)
+        (detail di blok "FITUR REALISTIS TAMBAHAN PER DIVISI", state di P.ext)
         Ganti model dibuat NON-BLOCKING:
         REQUEST_MODEL -> cek HAS_MODEL_LOADED tiap frame -> baru SET_PLAYER_MODEL.
         Tidak ada while / WAIT (Velora memanggil onFrame() sendiri tiap frame).
@@ -7729,6 +7735,8 @@ local function createPolisi()
         { key = "speed",     label = "Melebihi batas kecepatan",   denda = 500000,  pasal = "Ps.287(5)" },
         { key = "boncengan", label = "Berboncengan lebih dari 2",  denda = 250000,  pasal = "Ps.292" },
         { key = "knalpot",   label = "Knalpot tidak standar",      denda = 250000,  pasal = "Ps.285" },
+        { key = "tnkb",      label = "Plat nomor (TNKB) tidak sesuai", denda = 500000, pasal = "Ps.280" },
+        { key = "mabuk",     label = "Mengemudi dalam pengaruh alkohol", denda = 750000, pasal = "Ps.283" },
         { key = "kabur",     label = "Kabur dari petugas (dikejar)", denda = 500000, pasal = "Ps.282" },
     }
     local LAKA_SCENARIOS = {
@@ -8345,6 +8353,7 @@ local function createPolisi()
         else
             stnkMsg = "~g~[STNK] STNK ADA dan masih berlaku."
         end
+        if math.random() < 0.06 then add("tnkb") end   -- plat nomor tidak sesuai STNK
         rec.findings = found
         notify(simMsg)
         notify(stnkMsg)
@@ -9841,10 +9850,27 @@ local function createPolisi()
         end
         rows[#rows + 1] = { label = "Laka Lantas", right = P.laka and "AKTIF" or nil,
             act = function() gotoScreen("laka") end }
+        rows[#rows + 1] = { label = "Speed Gun (Radar)", right = P.ext.radarOn and "ON" or "OFF",
+            rightGood = P.ext.radarOn, act = function()
+                P.ext.radarOn = not P.ext.radarOn
+                P.ext.radarT = nil
+                notify(P.ext.radarOn and "~g~[Radar] Speed gun AKTIF. Hadapkan ke lalu lintas, lalu pilih 'Hentikan Target Radar'."
+                    or "~y~[Radar] Speed gun dimatikan.")
+                P.ui.open = false
+            end }
+        if P.ext.radarOn then
+            local T = P.ext.radarT
+            rows[#rows + 1] = { label = "Hentikan Target Radar",
+                right = (T and exists(T.veh)) and string.format("%.0f km/j", T.kmh) or nil,
+                act = function() P.ext.radarStop(pedEntity) end }
+        end
+        rows[#rows + 1] = { label = "Atur Lalu Lintas (Gatur)", act = function() P.ext.gatur(pedEntity) end }
         rows[#rows + 1] = { label = "Statistik Tugas", act = function()
             notify("~b~[Statistik] Diperiksa: " .. P.stats.diperiksa .. " | Tilang: " .. P.stats.tilang
                 .. " | Denda: " .. fmtRp(P.stats.denda) .. " | Laka ditangani: " .. P.stats.laka
-                .. " | Kabur: " .. (P.stats.kabur or 0) .. " | Tertangkap: " .. (P.stats.tertangkap or 0))
+                .. " | Kabur: " .. (P.stats.kabur or 0) .. " | Tertangkap: " .. (P.stats.tertangkap or 0)
+                .. " | Radar: " .. (P.stats.radar or 0) .. " | Tes alkohol: " .. (P.stats.alkohol or 0)
+                .. " | Gatur: " .. (P.stats.gatur or 0))
         end }
         rows[#rows + 1] = { label = "Tutup", act = function() P.ui.open = false end }
         return rows, "MENU POLANTAS"
@@ -9901,6 +9927,10 @@ local function createPolisi()
                 end, "WORLD_HUMAN_CLIPBOARD")
             end,
         }
+        rows[#rows + 1] = { label = "Tes Alkohol (Breath Test)",
+            right = rec.alkohol and (rec.alkohol == "pos" and "POSITIF" or "NEGATIF") or nil,
+            rightGood = (rec.alkohol == "neg"),
+            act = function() P.ext.alcoholTest(rec, pedEntity) end }
         local _, n = pickedTotal(rec)
         rows[#rows + 1] = { label = "Buat Tilang", right = (n > 0) and (n .. " pasal") or nil,
             act = function() gotoScreen("pelanggaran") end }
@@ -12343,11 +12373,14 @@ local function createPolisi()
                     act = function() gotoScreen("pdh_tugas") end }
             end
         end
+        for _, r in ipairs(P.ext.rows(pedEntity, pdl)) do rows[#rows + 1] = r end
         rows[#rows + 1] = { label = "Statistik Tugas", act = function()
             if pdl then
+                P.ext.statsNotify(true)
                 notify("~b~[Statistik PDL] Patroli: " .. D.stats.patroli .. " | Kamtibmas: " .. D.stats.kamtibmas
                     .. " | Tawuran dibubarkan: " .. D.stats.tawuran)
             else
+                P.ext.statsNotify(false)
                 notify("~b~[Statistik PDH] Laporan SPKT dilayani: " .. D.stats.spkt
                     .. " | Kendaraan hilang ditemukan: " .. D.stats.curanmor
                     .. " | Barang ditemukan: " .. D.stats.barang
@@ -12424,6 +12457,7 @@ local function createPolisi()
         P.pdhTawuranTick(pedEntity)
         P.pdhTawFightTick()
         P.pdhKasDispatchTick(pedEntity)
+        pcall(P.ext.tick, pedEntity)   -- kejar / amankan tersangka (cek identitas, razia)
         P.pdhTheftTick(pedEntity)
         P.pdhTheftBlipTick()
         P.pdhFollowTick(pedEntity)
@@ -12611,6 +12645,442 @@ local function createPolisi()
             end
         end
     end
+    ----------------------------------------------------------------
+    -- FITUR REALISTIS TAMBAHAN PER DIVISI (Polantas / PDH / PDL)
+    --   POLANTAS (Satlantas):
+    --     * Speed Gun (Radar)  : HUD kecepatan kendaraan di depan; "Hentikan Target Radar" -> tilang
+    --                            dengan kecepatan terukur tercatat (Ps.287(5) UU LLAJ)
+    --     * Tes Alkohol        : di menu tilang; positif = pelanggaran Ps.283 (mengemudi tidak wajar/mabuk)
+    --     * TNKB tidak sesuai  : ikut dicek saat periksa surat & kelengkapan (Ps.280)
+    --     * Gatur Lalu Lintas  : mengatur arus di persimpangan (pos gatur pagi/sore)
+    --   PDH (SPKT / Reskrim ringan):
+    --     * Cek Identitas Warga: periksa KTP + konfirmasi DPO ke Piket SPKT lewat radio;
+    --                            kalau cocok DPO: tersangka kabur (dikejar) atau menyerah -> borgol -> Polsek
+    --     * Cek Plat Nomor ERI : pajak/STNK mati, TNKB tidak sesuai, terindikasi kendaraan hilang
+    --   PDL (Sabhara / Samapta):
+    --     * Razia Geledah Warga: pat-down warga mencurigakan (Operasi Cipta Kondisi):
+    --                            miras (disita + dibina), senjata tajam (UU Darurat 12/1951),
+    --                            narkotika (UU 35/2009) -> borgol -> mobil polisi ke Polsek
+    -- Semua state ada di P.ext (tidak menambah variabel local level atas -> aman dari batas 200 local).
+    ----------------------------------------------------------------
+    P.ext = {
+        radarOn = false, radarAt = 0, radarT = nil,
+        suspect = nil,    -- { ped, kind, label } tersangka menyerah, menunggu diborgol
+        chase   = nil,    -- { ped, kind, giveUpAt, untilAt } tersangka kabur
+        buf     = nil,
+        cfg = {
+            civRadius     = 7.0,    -- jarak maks. warga yang bisa diperiksa (kalau tidak dibidik)
+            maxDist       = 8.0,    -- jarak maks. warga yang dibidik
+            useClosestPed = true,   -- false = TIDAK memakai GET_CLOSEST_PED (kalau game crash saat cek warga); warga hanya lewat bidikan
+            stayDist      = 15.0,   -- warga yang kamu tinggalkan lebih jauh dari ini -> pemeriksaan batal
+            -- Cek identitas (PDH)
+            dpoChance     = 0.08,   -- peluang identitas cocok DPO
+            dpoFleeChance = 0.45,   -- peluang tersangka DPO kabur (sisanya menyerah)
+            noKtpChance   = 0.15,   -- peluang warga tidak bawa KTP
+            -- Razia geledah (PDL)
+            mirasChance    = 0.14,
+            sajamChance    = 0.12,
+            narkobaChance  = 0.07,
+            -- ERI cek plat (PDH)
+            pajakChance   = 0.10,
+            tnkbChance    = 0.05,
+            hilangChance  = 0.04,
+            -- Kejar tersangka
+            chaseGiveUpMs = 9000,   -- setelah ini tersangka kelelahan & menyerah kalau kamu masih dalam radius giveUpDist
+            giveUpDist    = 30.0,
+            chaseLostDist = 110.0,  -- lebih jauh dari ini = tersangka lolos
+            chaseMaxMs    = 40000,
+            catchDist     = 3.5,
+            -- Polantas
+            alkoholChance = 0.12,
+            gaturMs       = 25000,
+            radarRange    = { 18.0, 38.0, 62.0 },   -- titik pemindaian radar di depanmu (m)
+        },
+        CRIMES = { "pencurian dengan pemberatan (curat)", "penipuan", "penganiayaan", "penggelapan", "pencurian kendaraan bermotor (curanmor)" },
+    }
+    -- ---------- util umum ----------
+    function P.ext.civOk(e, me)
+        if type(e) ~= "number" or e == 0 or e == me or not exists(e) then return false end
+        if not truthy(ncall("IS_ENTITY_A_PED", e)) then return false end
+        if not truthy(ncall("IS_PED_HUMAN", e)) then return false end
+        if truthy(ncall("IS_PED_A_PLAYER", e)) then return false end
+        if truthy(ncall("IS_PED_DEAD_OR_DYING", e, true)) then return false end
+        if truthy(ncall("IS_PED_IN_ANY_VEHICLE", e, false)) then return false end
+        local ty = ncall("GET_PED_TYPE", e)
+        if ty == 6 or ty == 27 or ty == 29 then return false end   -- polisi / SWAT / tentara
+        -- hanya warga acak (ambient); ped misi script lain tidak disentuh
+        local pt = ncall("GET_ENTITY_POPULATION_TYPE", e)
+        if type(pt) == "number" and (pt < 1 or pt > 5) then return false end
+        return true
+    end
+    -- Warga yang dibidik; kalau tidak ada -> warga terdekat dalam civRadius
+    function P.ext.nearestCiv(me)
+        local E = P.ext
+        local px, py, pz = getCoords(me)
+        if not px then return nil end
+        if not (native and native.alloc and native.peek and native.poke) then return nil end
+        E.buf = E.buf or native.alloc(8)
+        local pid = ncall("PLAYER_ID")
+        if pid ~= nil and truthy(ncall("IS_PLAYER_FREE_AIMING", pid)) then
+            native.poke(E.buf, "i32", 0)
+            if truthy(ncall("GET_ENTITY_PLAYER_IS_FREE_AIMING_AT", pid, E.buf)) then
+                local h = native.peek(E.buf, "i32")
+                if E.civOk(h, me) then
+                    local tx, ty, tz = getCoords(h)
+                    if tx and dist3(px, py, pz, tx, ty, tz) <= E.cfg.maxDist then return h end
+                end
+            end
+        end
+        if E.cfg.useClosestPed then
+            native.poke(E.buf, "i32", 0)
+            local ok = ncall("GET_CLOSEST_PED", px, py, pz, E.cfg.civRadius, true, true, E.buf, false, true, -1)
+            if truthy(ok) then
+                local h = native.peek(E.buf, "i32")
+                if E.civOk(h, me) then return h end
+            end
+        end
+        return nil
+    end
+    function P.ext.hold(tgt, me)
+        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", tgt, true)
+        ncall("CLEAR_PED_TASKS", tgt)
+        ncall("TASK_TURN_PED_TO_FACE_ENTITY", tgt, me, 2500)
+    end
+    function P.ext.release(tgt)
+        if tgt and exists(tgt) then
+            ncall("CLEAR_PED_TASKS", tgt)
+            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", tgt, false)
+            if not truthy(ncall("IS_PED_DEAD_OR_DYING", tgt, true)) then
+                ncall("TASK_WANDER_STANDARD", tgt, 10.0, 10)
+            end
+        end
+    end
+    function P.ext.stillThere(tgt, me)
+        local E = P.ext
+        if (not tgt) or (not exists(tgt)) or truthy(ncall("IS_PED_DEAD_OR_DYING", tgt, true)) then
+            notify("~y~[Pemeriksaan] Warga sudah tidak ada.")
+            return false
+        end
+        if distToEntity(me, tgt) > E.cfg.stayDist then
+            notify("~y~[Pemeriksaan] Warga sudah terlalu jauh, pemeriksaan dibatalkan.")
+            E.release(tgt)
+            return false
+        end
+        return true
+    end
+    function P.ext.kindLabel(kind)
+        if kind == "dpo" then return "DPO" end
+        if kind == "sajam" then return "SAJAM" end
+        if kind == "narkoba" then return "NARKOBA" end
+        return "TERSANGKA"
+    end
+    -- tersangka menyerah (tangan di atas) -> tinggal diborgol lewat menu
+    function P.ext.surrender(tgt, me, kind)
+        local E = P.ext
+        ncall("CLEAR_PED_TASKS", tgt)
+        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", tgt, true)
+        ncall("TASK_HANDS_UP", tgt, -1, me, -1, false)
+        E.suspect = { ped = tgt, kind = kind }
+        E.chase = nil
+        notify("~g~[" .. E.kindLabel(kind) .. "] Tersangka menyerah, tangan di atas. Dekati lalu buka menu: Borgol & Amankan ke Polsek.")
+    end
+    -- ---------- borgol & jemput Polsek (memakai sistem arrest PDH/PDL yang sudah ada) ----------
+    function P.ext.arrest(me)
+        local E, D = P.ext, P.pdh
+        local S = E.suspect
+        if not S or not exists(S.ped) then
+            E.suspect = nil
+            notify("~y~[Polsek] Tidak ada tersangka yang menunggu.")
+            return
+        end
+        if distToEntity(me, S.ped) > 4.0 then
+            notify("~y~[Polsek] Dekati tersangka dulu (< 4 m).")
+            return
+        end
+        ncall("REQUEST_ANIM_DICT", D.cfg.cuffDict)
+        startTask("Memborgol tersangka...", 5000, function()
+            if E.suspect ~= S or not exists(S.ped) then return end
+            local x, y, z = getCoords(S.ped)
+            local h = ncall("GET_ENTITY_HEADING", S.ped) or 0.0
+            P.pdhStartArrest({ peds = { S.ped }, x = x or 0.0, y = y or 0.0, z = z or 0.0, h = h })
+            D.stats.diamankan = (D.stats.diamankan or 0) + 1
+            if S.kind == "dpo" then D.stats.dpo = (D.stats.dpo or 0) + 1 end
+            E.suspect = nil
+            notify("~g~[Polsek] Tersangka (" .. E.kindLabel(S.kind) .. ") diborgol. Dibuat " .. P.pdhDocNo("BAP") .. " (Berita Acara Pemeriksaan).")
+        end, nil, D.cfg.cuffCopAnim)
+    end
+    -- ---------- PDH: cek identitas (KTP) + DPO ----------
+    function P.ext.dpoFound(tgt, me)
+        local E = P.ext
+        local crime = E.CRIMES[math.random(#E.CRIMES)]
+        notify("~r~[DPO] Identitas COCOK dengan Daftar Pencarian Orang " .. P.pdhDocNo("DPO") .. " (" .. crime .. ").")
+        if math.random() < E.cfg.dpoFleeChance then
+            local t = now()
+            ncall("CLEAR_PED_TASKS", tgt)
+            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", tgt, false)
+            ncall("TASK_SMART_FLEE_PED", tgt, me, 300.0, -1, false, false)
+            ncall("SET_PED_KEEP_TASK", tgt, true)
+            E.chase = { ped = tgt, kind = "dpo", giveUpAt = t + E.cfg.chaseGiveUpMs, untilAt = t + E.cfg.chaseMaxMs }
+            notify("~r~[DPO] Tersangka KABUR! Kejar sampai dekat (< " .. E.cfg.catchDist .. " m).")
+        else
+            E.surrender(tgt, me, "dpo")
+        end
+    end
+    function P.ext.idCheck(me)
+        local E, D = P.ext, P.pdh
+        if E.suspect or E.chase then
+            notify("~y~[Identitas] Selesaikan penanganan tersangka dulu.")
+            return
+        end
+        local tgt = E.nearestCiv(me)
+        if not tgt then
+            notify("~y~[Identitas] Tidak ada warga di dekatmu. Dekati warga (< " .. E.cfg.civRadius .. " m) atau bidik dia.")
+            return
+        end
+        E.hold(tgt, me)
+        startTask("Memeriksa KTP warga...", 4500, function()
+            if not E.stillThere(tgt, me) then return end
+            startTask("Konfirmasi data DPO ke Piket SPKT (radio)...", 4000, function()
+                if not E.stillThere(tgt, me) then return end
+                D.stats.identitas = (D.stats.identitas or 0) + 1
+                local r = math.random()
+                if r < E.cfg.dpoChance then
+                    E.dpoFound(tgt, me)
+                elseif r < E.cfg.dpoChance + E.cfg.noKtpChance then
+                    notify("~y~[Identitas] Warga TIDAK membawa KTP. Data dicek lewat NIK lisan, tidak ada catatan. Diberi teguran agar membawa identitas.")
+                    E.release(tgt)
+                else
+                    notify("~g~[Identitas] KTP sesuai, tidak ada catatan DPO. Warga dipersilakan melanjutkan aktivitas.")
+                    E.release(tgt)
+                end
+            end, nil, P.cfg.radioAnim)
+        end, P.cfg.clip)
+    end
+    -- ---------- PDH: cek plat nomor lewat ERI (Electronic Registration & Identification) ----------
+    function P.ext.eri(me)
+        local E, D = P.ext, P.pdh
+        local veh = findNearbyVehicle(me)
+        if not veh then veh = findFrontVehicle(me) end
+        if not veh then
+            notify("~y~[ERI] Tidak ada kendaraan di dekat / di depanmu.")
+            return
+        end
+        local plate = ncall("GET_VEHICLE_NUMBER_PLATE_TEXT", veh)
+        plate = (type(plate) == "string" and plate ~= "") and plate or "-"
+        startTask("Cek plat " .. plate .. " lewat ERI...", 4500, function()
+            D.stats.plat = (D.stats.plat or 0) + 1
+            local c, r = E.cfg, math.random()
+            if r < c.pajakChance then
+                notify("~r~[ERI] " .. plate .. ": pajak / STNK MATI. Pengemudi diarahkan ke Samsat; kalau tetap dipakai bisa ditilang Ps.288(1).")
+            elseif r < c.pajakChance + c.tnkbChance then
+                notify("~r~[ERI] " .. plate .. ": data TNKB TIDAK sesuai STNK terdaftar (dugaan plat palsu). Laporkan ke Reskrim.")
+            elseif r < c.pajakChance + c.tnkbChance + c.hilangChance then
+                notify("~r~[ERI] " .. plate .. ": terdaftar sebagai KENDARAAN HILANG (curanmor). Koordinasi dengan Piket SPKT, jangan lepas pengemudi.")
+            else
+                notify("~g~[ERI] " .. plate .. ": terdaftar sah, pajak hidup, tidak ada catatan.")
+            end
+        end, nil, P.cfg.radioAnim)
+    end
+    -- ---------- PDL: razia geledah warga (Operasi Cipta Kondisi) ----------
+    function P.ext.search(me)
+        local E, D = P.ext, P.pdh
+        if E.suspect or E.chase then
+            notify("~y~[Razia] Selesaikan penanganan tersangka dulu.")
+            return
+        end
+        local tgt = E.nearestCiv(me)
+        if not tgt then
+            notify("~y~[Razia] Tidak ada warga di dekatmu. Dekati warga (< " .. E.cfg.civRadius .. " m) atau bidik dia.")
+            return
+        end
+        E.hold(tgt, me)
+        ncall("TASK_HANDS_UP", tgt, -1, me, -1, false)
+        startTask("Menggeledah badan (pat-down)...", 5500, function()
+            if not E.stillThere(tgt, me) then return end
+            D.stats.geledah = (D.stats.geledah or 0) + 1
+            local c, r = E.cfg, math.random()
+            if r < c.mirasChance then
+                D.stats.miras = (D.stats.miras or 0) + 1
+                notify("~y~[Razia] Ditemukan MIRAS (botol) tanpa izin. Miras disita, warga dibina dan dicatat (tindak pidana ringan).")
+                E.release(tgt)
+            elseif r < c.mirasChance + c.sajamChance then
+                D.stats.sajam = (D.stats.sajam or 0) + 1
+                notify("~r~[Razia] Ditemukan SENJATA TAJAM tanpa izin (UU Darurat No. 12/1951 Ps.2(1)). Barang bukti disita.")
+                E.surrender(tgt, me, "sajam")
+            elseif r < c.mirasChance + c.sajamChance + c.narkobaChance then
+                D.stats.narkoba_razia = (D.stats.narkoba_razia or 0) + 1
+                notify("~r~[Razia] Ditemukan paket diduga NARKOTIKA (UU No. 35/2009). Barang bukti disita.")
+                E.surrender(tgt, me, "narkoba")
+            else
+                notify("~g~[Razia] Hasil geledah BERSIH. Warga diberi imbauan dan dipersilakan pergi.")
+                E.release(tgt)
+            end
+        end, nil, { "anim@gangops@facility@servers@bodysearch@", "player_search", 1 })
+    end
+    -- ---------- POLANTAS: speed gun / radar ----------
+    function P.ext.radarTick(me)
+        local E = P.ext
+        if not E.radarOn then return end
+        local t = now()
+        if t >= E.radarAt then
+            E.radarAt = t + 250
+            E.radarT = nil
+            local px, py, pz = getCoords(me)
+            if px then
+                local h   = ncall("GET_ENTITY_HEADING", me) or 0.0
+                local own = ncall("GET_VEHICLE_PED_IS_IN", me, false)
+                for _, ahead in ipairs(E.cfg.radarRange) do
+                    local fx, fy = offsetXY(px, py, h, 0.0, ahead)
+                    local veh = ncall("GET_CLOSEST_VEHICLE", fx, fy, pz, 9.0 + ahead * 0.1, 0, 70)
+                    if type(veh) == "number" and veh ~= 0 and veh ~= own
+                        and isTrafficClass(ncall("GET_VEHICLE_CLASS", veh)) then
+                        local drv = driverOf(veh)
+                        if drv and drv ~= me and not truthy(ncall("IS_PED_DEAD_OR_DYING", drv, true)) then
+                            local sp = ncall("GET_ENTITY_SPEED", veh)
+                            E.radarT = { veh = veh, drv = drv, kmh = ((type(sp) == "number") and sp or 0.0) * 3.6, dist = ahead }
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        local T = E.radarT
+        if T and exists(T.veh) then
+            if T.kmh > SPEED_LIMIT_KMH then
+                drawTextRight(string.format("RADAR  %.0f km/j  (batas %d)  MELANGGAR", T.kmh, SPEED_LIMIT_KMH), 0.99, 0.915, 0.38, 255, 70, 70, 255)
+            else
+                drawTextRight(string.format("RADAR  %.0f km/j  (batas %d)", T.kmh, SPEED_LIMIT_KMH), 0.99, 0.915, 0.38, 120, 255, 120, 255)
+            end
+        else
+            drawTextRight("RADAR  --  (arahkan ke lalu lintas)", 0.99, 0.915, 0.34, 220, 220, 220, 230)
+        end
+    end
+    function P.ext.radarStop(me)
+        local E = P.ext
+        local T = E.radarT
+        if not (T and exists(T.veh) and exists(T.drv)) then
+            notify("~y~[Radar] Belum ada target. Hadapkan diri ke lalu lintas (radar menyala).")
+            return
+        end
+        local kmh, veh = T.kmh, T.veh
+        P.stats.radar = (P.stats.radar or 0) + 1
+        actStopVehicle(veh, T.drv)
+        local rec = P.hold
+        if rec and rec.veh == veh then
+            rec.speed = kmh   -- kecepatan terukur radar, bukan kecepatan saat sudah mengerem
+            if kmh > SPEED_LIMIT_KMH then
+                rec.picked.speed = true
+                notify(string.format("~r~[Radar] Terukur %.0f km/j (batas %d km/j). Pelanggaran kecepatan tercatat.", kmh, SPEED_LIMIT_KMH))
+            else
+                notify(string.format("~g~[Radar] Terukur %.0f km/j, masih di bawah batas. Tidak ada pelanggaran kecepatan.", kmh))
+            end
+        end
+    end
+    -- ---------- POLANTAS: tes alkohol ----------
+    function P.ext.alcoholTest(rec, me)
+        local E = P.ext
+        if rec.alkohol then
+            notify("~y~[Alkohol] Pengemudi ini sudah dites.")
+            return
+        end
+        if distToEntity(me, rec.veh) > INSPECT_DIST then
+            notify("~y~[Polantas] Dekati kendaraan dulu (< " .. INSPECT_DIST .. " m).")
+            return
+        end
+        startTask("Tes alkohol (alcohol breath test)...", 4500, function()
+            if rec.released or not exists(rec.veh) then
+                notify("~y~[Alkohol] Kendaraan sudah tidak ada / dilepas.")
+                P.ui.open = true
+                gotoScreen("main")
+                return
+            end
+            P.stats.alkohol = (P.stats.alkohol or 0) + 1
+            if math.random() < E.cfg.alkoholChance then
+                rec.alkohol = "pos"
+                rec.picked.mabuk = true
+                rec.findings[#rec.findings + 1] = "mabuk"
+                notify("~r~[Alkohol] POSITIF: kadar alkohol napas melebihi ambang. Pengemudi tidak boleh melanjutkan mengemudi.")
+                notify("~y~[Alkohol] Disarankan Slip MERAH: kendaraan diamankan (Ps.283 UU LLAJ).")
+            else
+                rec.alkohol = "neg"
+                notify("~g~[Alkohol] NEGATIF. Pengemudi tidak dalam pengaruh alkohol.")
+            end
+            P.ui.open = true
+            gotoScreen("stop")
+        end, P.cfg.clip)
+    end
+    -- ---------- POLANTAS: gatur lalu lintas ----------
+    function P.ext.gatur(me)
+        if truthy(ncall("IS_PED_IN_ANY_VEHICLE", me, false)) then
+            notify("~y~[Gatur] Turun dari kendaraan dulu, lalu berdiri di tengah persimpangan.")
+            return
+        end
+        startTask("Mengatur lalu lintas (gatur)...", P.ext.cfg.gaturMs, function()
+            P.stats.gatur = (P.stats.gatur or 0) + 1
+            notify("~g~[Gatur] Arus lalu lintas lancar dan terkendali. Pos gatur selesai.")
+        end, "WORLD_HUMAN_CAR_PARK_ATTENDANT")
+    end
+    -- ---------- baris menu PDH / PDL ----------
+    function P.ext.rows(me, pdl)
+        local E = P.ext
+        local rows = {}
+        local S = E.suspect
+        if S and exists(S.ped) then
+            rows[#rows + 1] = { label = "Borgol & Amankan ke Polsek", right = E.kindLabel(S.kind),
+                act = function() E.arrest(me) end }
+        elseif E.chase then
+            rows[#rows + 1] = { label = "Tersangka kabur: KEJAR!", right = "AKTIF", act = function()
+                notify("~r~[Kejar] Kejar tersangka sampai dekat (< " .. E.cfg.catchDist .. " m).")
+                P.ui.open = false
+            end }
+        end
+        if pdl then
+            rows[#rows + 1] = { label = "Razia: Geledah Warga (Sajam/Miras)", act = function() E.search(me) end }
+        else
+            rows[#rows + 1] = { label = "Cek Identitas Warga (KTP/DPO)", act = function() E.idCheck(me) end }
+            rows[#rows + 1] = { label = "Cek Plat Nomor (ERI)", act = function() E.eri(me) end }
+        end
+        return rows
+    end
+    function P.ext.statsNotify(pdl)
+        local D = P.pdh.stats
+        if pdl then
+            notify("~b~[Razia PDL] Digeledah: " .. (D.geledah or 0) .. " | Miras: " .. (D.miras or 0)
+                .. " | Sajam: " .. (D.sajam or 0) .. " | Narkoba: " .. (D.narkoba_razia or 0)
+                .. " | Diamankan ke Polsek: " .. (D.diamankan or 0))
+        else
+            notify("~b~[Reskrim PDH] Identitas dicek: " .. (D.identitas or 0) .. " | DPO ditangkap: " .. (D.dpo or 0)
+                .. " | Plat dicek (ERI): " .. (D.plat or 0) .. " | Diamankan ke Polsek: " .. (D.diamankan or 0))
+        end
+    end
+    -- ---------- tick PDH/PDL: kejar tersangka ----------
+    function P.ext.tick(me)
+        local E = P.ext
+        local S = E.suspect
+        if S and (not exists(S.ped) or truthy(ncall("IS_PED_DEAD_OR_DYING", S.ped, true))) then
+            E.suspect = nil
+        end
+        local C = E.chase
+        if not C then return end
+        if not exists(C.ped) or truthy(ncall("IS_PED_DEAD_OR_DYING", C.ped, true)) then
+            E.chase = nil
+            return
+        end
+        local t, d = now(), distToEntity(me, C.ped)
+        if d <= E.cfg.catchDist or (t >= C.giveUpAt and d <= E.cfg.giveUpDist) then
+            E.surrender(C.ped, me, C.kind)
+        elseif d > E.cfg.chaseLostDist or t >= C.untilAt then
+            notify("~r~[Kejar] Tersangka LOLOS. Lapor via radio ke Polsek untuk pengejaran lanjutan.")
+            E.chase = nil
+        end
+    end
+    function P.ext.reset()
+        local E = P.ext
+        E.radarOn, E.radarT, E.radarAt = false, nil, 0
+        if E.suspect then E.release(E.suspect.ped) end
+        if E.chase then E.release(E.chase.ped) end
+        E.suspect, E.chase = nil, nil
+    end
     polantasReset = function()
         if P.clipOn then ncall("CLEAR_PED_TASKS", ped()) end
         P.clipOn = false
@@ -12642,6 +13112,7 @@ local function createPolisi()
         P.lakaNextAt = 0
         if P.live then pcall(P.live.reset) end
         if P.pdhReset then P.pdhReset() end
+        if P.ext and P.ext.reset then pcall(P.ext.reset) end
         P.processKills(true)   -- tuntaskan semua antrian pembersihan (dipakai saat OFF DUTY / script dimatikan)
     end
     local function isPolantasActive()
@@ -12676,6 +13147,7 @@ local function createPolisi()
         updateSpawn()
         autoDispatchTick(pedEntity)
         clipboardTick(pedEntity)
+        pcall(P.ext.radarTick, pedEntity)   -- HUD speed gun
         -- dekat marker duty: menu duty yang dipakai, menu Polantas ditutup
         local px, py, pz = getCoords(pedEntity)
         if px and dist3(px, py, pz, DUTY_LOCATION.x, DUTY_LOCATION.y, DUTY_LOCATION.z) <= INTERACT_DIST + 1.0 then
