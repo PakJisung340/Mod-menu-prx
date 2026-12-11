@@ -5,3 +5,4 @@ jisung_menu.lua
 watermark.lua
 hud.lua
 kursi.lua
+hide_bar.lua
