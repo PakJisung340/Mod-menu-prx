@@ -12808,6 +12808,162 @@ local function createPolisi()
         end
     end
     ----------------------------------------------------------------
+    -- TODONG REALISTIS (semua polisi ON DUTY: Polantas / PDH / PDL)
+    ----------------------------------------------------------------
+    -- Arahkan senjata api ke warga -> setelah sebentar warga bereaksi seperti di dunia nyata:
+    --   * kebanyakan langsung menghadap pemain & ANGKAT TANGAN (TASK_HANDS_UP) sambil berteriak
+    --   * sebagian jongkok ketakutan (cower)
+    --   * sebagian lari ketakutan
+    --   * pengemudi mobil yang ditodong menginjak rem & berhenti
+    -- Selama masih ditodong tangan tetap di atas; kalau senjata diturunkan/bidikan lepas lebih dari
+    -- graceMs, warga menurunkan tangan dan jalan lagi. Tidak ada DELETE/REMOVE, tidak ada thread.
+    -- Hanya warga acak (ambient) yang kena: ped misi script lain (tersangka PDH, korban Laka, dll)
+    -- tidak disentuh, begitu juga polisi/SWAT/militer, pemain lain, dan warga yang membawa senjata.
+    local AIM = {
+        holdMs   = 350,    -- bidikan harus tertahan segini lama sebelum warga bereaksi
+        graceMs  = 3500,   -- bidikan lepas segini lama -> warga menurunkan tangan
+        scanMs   = 120,    -- jeda cek bidikan
+        maxDist  = 30.0,   -- jarak maksimal todong efektif (m)
+        maxList  = 8,      -- jumlah warga maksimal yang ditahan sekaligus
+        pHands   = 0.65,   -- peluang angkat tangan
+        pCower   = 0.20,   -- peluang jongkok (sisanya kabur)
+        list     = {},     -- { ped, mode, since, lastAim, expire }
+        byPed    = {},
+        pend     = nil,    -- target yang sedang dibidik tapi belum bereaksi
+        nextScan = 0,
+        buf      = nil,    -- buffer pointer native.alloc (dipakai ulang)
+        lastMsgAt = 0,
+        lastErrAt = 0,
+    }
+    P.aim = AIM
+    local COP_TYPES = { [6] = true, [27] = true, [29] = true }   -- cop, swat, army
+    local function aimTarget(me)
+        local pid = ncall("PLAYER_ID")
+        if pid == nil then return nil end
+        if not truthy(ncall("IS_PLAYER_FREE_AIMING", pid)) then return nil end
+        if not truthy(ncall("IS_PED_ARMED", me, 4)) then return nil end   -- 4 = senjata api
+        if not (native and native.alloc) then return nil end
+        AIM.buf = AIM.buf or native.alloc(8)
+        native.poke(AIM.buf, "i32", 0)
+        if not truthy(ncall("GET_ENTITY_PLAYER_IS_FREE_AIMING_AT", pid, AIM.buf)) then return nil end
+        local h = native.peek(AIM.buf, "i32")
+        if type(h) ~= "number" or h == 0 then return nil end
+        return h
+    end
+    local function aimEligible(target, me)
+        if not exists(target) or target == me then return false end
+        if not truthy(ncall("IS_ENTITY_A_PED", target)) then return false end
+        if not truthy(ncall("IS_PED_HUMAN", target)) then return false end
+        if truthy(ncall("IS_PED_A_PLAYER", target)) then return false end
+        if truthy(ncall("IS_PED_DEAD_OR_DYING", target, true)) then return false end
+        if COP_TYPES[ncall("GET_PED_TYPE", target)] then return false end
+        if truthy(ncall("IS_PED_ARMED", target, 7)) then return false end   -- bersenjata: tidak menyerah
+        -- hanya warga acak (ambient); ped misi script lain jangan disentuh
+        local pt = ncall("GET_ENTITY_POPULATION_TYPE", target)
+        if type(pt) == "number" and (pt < 1 or pt > 5) then return false end
+        local D = P.pdh
+        if D then
+            local Z = D.dealer
+            if Z and (Z.ped == target or Z.buyer == target) then return false end
+        end
+        local px, py, pz = getCoords(me)
+        local tx, ty, tz = getCoords(target)
+        if not (px and tx) then return false end
+        if dist3(px, py, pz, tx, ty, tz) > AIM.maxDist then return false end
+        local los = ncall("HAS_ENTITY_CLEAR_LOS_TO_ENTITY", me, target, 17)
+        if los ~= nil and not truthy(los) then return false end
+        return true
+    end
+    local function aimRelease(e)
+        AIM.byPed[e.ped] = nil
+        if (e.mode == "hands" or e.mode == "cower") and exists(e.ped) then
+            ncall("CLEAR_PED_TASKS", e.ped)
+            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", e.ped, false)
+            if not truthy(ncall("IS_PED_DEAD_OR_DYING", e.ped, true)) then
+                ncall("TASK_WANDER_STANDARD", e.ped, 10.0, 10)
+            end
+        end
+    end
+    local function aimReact(target, me, t)
+        if #AIM.list >= AIM.maxList then
+            local old = table.remove(AIM.list, 1)
+            aimRelease(old)
+        end
+        local e = { ped = target, since = t, lastAim = t }
+        local inVeh = truthy(ncall("IS_PED_IN_ANY_VEHICLE", target, false))
+        if inVeh then
+            -- pengemudi ditodong: injak rem & berhenti (penumpang dibiarkan)
+            local veh = ncall("GET_VEHICLE_PED_IS_IN", target, false)
+            if veh and veh ~= 0 and ncall("GET_PED_IN_VEHICLE_SEAT", veh, -1) == target then
+                ncall("TASK_VEHICLE_TEMP_ACTION", target, veh, 27, 9000)
+                e.mode, e.expire = "car", t + 12000
+            else
+                return
+            end
+        else
+            local r = math.random()
+            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", target, true)
+            if r < AIM.pHands then
+                ncall("CLEAR_PED_TASKS_IMMEDIATELY", target)
+                ncall("TASK_HANDS_UP", target, -1, me, -1, false)   -- hadap pemain, tangan di atas
+                e.mode = "hands"
+            elseif r < AIM.pHands + AIM.pCower then
+                ncall("CLEAR_PED_TASKS_IMMEDIATELY", target)
+                ncall("TASK_COWER", target, 20000)
+                e.mode = "cower"
+            else
+                ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", target, false)
+                ncall("TASK_SMART_FLEE_PED", target, me, 120.0, -1, false, false)
+                ncall("SET_PED_KEEP_TASK", target, true)
+                e.mode, e.expire = "flee", t + 15000
+            end
+            ncall("PLAY_PED_AMBIENT_SPEECH_NATIVE", target, "GENERIC_FRIGHTENED_HIGH", "SPEECH_PARAMS_FORCE_SHOUTED")
+        end
+        AIM.list[#AIM.list + 1] = e
+        AIM.byPed[target] = e
+        if t - AIM.lastMsgAt > 4000 then
+            AIM.lastMsgAt = t
+            if e.mode == "hands" then notify("~g~[Todong] Warga mengangkat tangan.")
+            elseif e.mode == "cower" then notify("~y~[Todong] Warga jongkok ketakutan.")
+            elseif e.mode == "car" then notify("~g~[Todong] Pengemudi menepi dan berhenti.")
+            else notify("~o~[Todong] Warga kabur ketakutan.") end
+        end
+    end
+    function AIM.releaseAll()
+        for i = #AIM.list, 1, -1 do aimRelease(AIM.list[i]) end
+        AIM.list, AIM.byPed, AIM.pend = {}, {}, nil
+    end
+    local function aimTick(me)
+        local t = now()
+        if t < AIM.nextScan then return end
+        AIM.nextScan = t + AIM.scanMs
+        local tgt = aimTarget(me)
+        if tgt then
+            local e = AIM.byPed[tgt]
+            if e then
+                e.lastAim = t
+            elseif AIM.pend and AIM.pend.ped == tgt then
+                if t - AIM.pend.since >= AIM.holdMs then
+                    AIM.pend = nil
+                    if aimEligible(tgt, me) then aimReact(tgt, me, t) end
+                end
+            else
+                AIM.pend = { ped = tgt, since = t }
+            end
+        else
+            AIM.pend = nil
+        end
+        for i = #AIM.list, 1, -1 do
+            local e = AIM.list[i]
+            local gone = not exists(e.ped) or truthy(ncall("IS_PED_DEAD_OR_DYING", e.ped, true))
+            if gone or (e.expire and t >= e.expire)
+                or (not e.expire and t - e.lastAim > AIM.graceMs) then
+                table.remove(AIM.list, i)
+                aimRelease(e)
+            end
+        end
+    end
+    ----------------------------------------------------------------
     -- LOGIKA PER FRAME (tanpa while / WAIT)
     ----------------------------------------------------------------
     local function tick()
@@ -12818,6 +12974,16 @@ local function createPolisi()
         updateSwap(pedEntity)   -- lanjutkan proses ganti model walau pemain menjauh
         P.processKills()        -- bersihkan entitas antrian (bertahap)
         if polantasTick then polantasTick(pedEntity) end   -- fitur Polantas (tilang, razia, laka)
+        -- todong realistis: pcall sendiri supaya error di sini tidak ikut mematikan ON DUTY
+        if state.onDuty and not state.swap then
+            local okA, errA = pcall(aimTick, pedEntity)
+            if not okA and now() - AIM.lastErrAt > 3000 then
+                AIM.lastErrAt = now()
+                notify("~r~[Todong] error: " .. tostring(errA))
+            end
+        elseif #AIM.list > 0 then
+            pcall(AIM.releaseAll)
+        end
         local px, py, pz = getCoords(pedEntity)
         if not px then return end
         local d = dist3(px, py, pz, DUTY_LOCATION.x, DUTY_LOCATION.y, DUTY_LOCATION.z)
@@ -12902,6 +13068,7 @@ local function createPolisi()
             state.swap = nil
         end
         if polantasReset then pcall(polantasReset) end
+        pcall(AIM.releaseAll)
         if state.onDuty then
             local p = ped()
             removeGear(p)
