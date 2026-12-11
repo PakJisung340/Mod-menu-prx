@@ -17647,7 +17647,12 @@ local function createSupirBus()
     --[[
       supir_bus.lua -- pekerjaan supir bus  (REVISI ANTI-CRASH)
         - Datangi terminal Dashhound (ikon bus di peta), TAHAN panah kanan untuk mulai.
-        - Naiki bus, ikuti rute GPS, berhenti di tiap halte. Penumpang naik/turun.
+        - Naiki bus, ikuti rute GPS. Halte BERURUTAN dalam satu jalur (halte 1 -> 2 -> ... ->
+          terminal). Hanya halte aktif yang tampil (marker kuning + GPS).
+        - Tiap halte otomatis diletakkan di TEPI KANAN jalan menurut arah bus (lajur kita).
+          Bus harus berhenti di lajur kanan, sejajar marker.
+        - Halte TERAKHIR = terminal tempat bus diambil. Begitu bus parkir di sana dan semua
+          penumpang turun, job selesai.
         - Gaji per halte + bonus selesai rute (bonus berkurang kalau bus rusak).
         - Batal: TAHAN panah kanan 2,5 detik saat bekerja.
 
@@ -17665,18 +17670,44 @@ local function createSupirBus()
         - CREATE_VEHICLE sekarang lengkap 8 argumen (sebelumnya kurang 1).
     ]]
     local DEPOT = { x = 453.5, y = -607.8, z = 28.5 }
+    -- Terminal = tempat bus diambil. Bus muncul di SPAWN dan halte TERAKHIR juga di SPAWN.
     local SPAWN = { x = 462.2, y = -605.1, z = 28.5, h = 215.0 }
-    -- perkiraan titik halte; otomatis digeser ke jalan terdekat (sekali, bertahap per frame)
-    local STOPS = {
-      { 307.0, -766.0, 29.2 }, { 114.0, -785.0, 31.3 }, { -173.0, -818.0, 31.0 },
-      { -274.0, -825.0, 31.7 }, { -503.0, -668.0, 33.0 }, { -692.0, -670.0, 30.8 },
-      { -250.0, -887.0, 30.6 }, { 355.0, -1064.0, 29.4 },
+    -- RUTE: urutan di bawah = urutan jalan (halte 1 -> 2 -> ... -> terminal), satu jalur:
+    -- ke barat lewat deretan atas, putar di ujung barat, balik lewat deretan bawah, lalu masuk terminal.
+    -- Koordinat = PERKIRAAN. Script menggeser tiap halte ke TEPI KANAN jalan menurut arah jalan bus,
+    -- jadi meleset beberapa meter dari jalan tidak masalah. Opsi per halte (boleh ditambah):
+    --   h = 90.0   paksa arah hadap bus di halte itu (0 = utara, 90 = barat, 180 = selatan, 270 = timur)
+    --   fixed = true  koordinat dipakai apa adanya (tidak digeser ke tepi kanan jalan)
+    --   name = "..."  nama halte yang tampil di layar
+    -- Mau tambah/ubah halte: cukup edit/sisipkan baris di sini, urutannya yang jadi rute.
+    local ROUTE = {
+      { name = "Halte 1", x =  307.0, y =  -766.0, z = 29.2 },
+      { name = "Halte 2", x =  114.0, y =  -785.0, z = 31.3 },
+      { name = "Halte 3", x = -173.0, y =  -818.0, z = 31.0 },
+      { name = "Halte 4", x = -274.0, y =  -825.0, z = 31.7 },
+      { name = "Halte 5", x = -503.0, y =  -668.0, z = 33.0 },
+      { name = "Halte 6", x = -692.0, y =  -670.0, z = 30.8 },
+      { name = "Halte 7", x = -250.0, y =  -887.0, z = 30.6 },
+      { name = "Halte 8", x =  355.0, y = -1064.0, z = 29.4 },
+      -- TERAKHIR: terminal pengambilan bus. Tidak digeser; di sini job selesai.
+      { name = "Terminal Dashhound", x = SPAWN.x, y = SPAWN.y, z = SPAWN.z, h = SPAWN.h,
+        terminal = true, fixed = true },
     }
     local PAY_STOP, PAY_BONUS = 150, 1000
     local PEDS = { "a_m_y_business_01", "a_f_y_tourist_01", "a_m_m_skater_01" }
     local KEY, SEATS = 175, 6
     local CANCEL_HOLD_MS  = 2500   -- tahan panah kanan segini lama untuk batal
-    local ARRIVE_RADIUS   = 10.0   -- jarak ke halte untuk dianggap sampai
+    local ARRIVE_RADIUS   = 14.0   -- zona halte (m); di dalam zona + berhenti + di lajur kanan = sampai
+    local TERMINAL_RADIUS = 12.0   -- zona terminal (halaman depot, tanpa cek lajur)
+    local LANE_ALONG      = 10.0   -- toleransi sejajar arah jalan dari marker (m)
+    local LANE_LATERAL    = 3.2    -- toleransi menyamping dari marker (m) -> harus di lajur kanan
+    local LANE_FALLBACK_MS = 10000 -- berhenti di zona tapi di luar lajur selama ini = tetap diterima (cegah macet)
+    local CURB_INSET      = 2.0    -- titik bus dari tepi kanan jalan (m)
+    local CURB_MAX_GAP    = 7      -- celah (median) yang masih dianggap satu jalan saat cari tepi kanan (m)
+    local APPROACH_BACK   = 30.0   -- GPS diarahkan ke titik sekian m SEBELUM halte, supaya bus datang searah
+    local APPROACH_FAR    = 80.0   -- lebih dekat dari ini GPS langsung ke halte
+    local NANG            = 18     -- jumlah arah yang dicoba buat cari sumbu jalan (tiap 10 derajat)
+    local DEBUG_COORD     = false  -- true = tampilkan X/Y/Z/heading pemain di layar (buat ambil koordinat halte)
     local LOAD_TIMEOUT_MS = 6000
     local LEAVE_MS        = 2500   -- jeda penumpang turun
     local BOARD_MS        = 8000   -- jeda penumpang naik (lewat ini dimasukkan paksa)
@@ -17697,8 +17728,8 @@ local function createSupirBus()
     -- Dibuat sekali, dipakai ulang antar shift (tidak pernah dihapus)
     local bus                 -- entity bus
     local pool = {}           -- pool[k] = ped penumpang untuk kursi k-1
-    local snapped             -- titik halte yang sudah digeser ke jalan
-    local snapIdx = 0
+    local snapped             -- titik halte final (sudah di tepi kanan jalan), diisi bertahap per frame
+    local snapIdx, snapPh, sn = 1, 0, nil   -- halte yang sedang diproses, tahap, data sementara
     local routeBlip, depotBlip
     local job, holdAt, mustRelease
     local msg, msgUntil = "", 0
@@ -17712,9 +17743,9 @@ local function createSupirBus()
       N.END_TEXT_COMMAND_DISPLAY_TEXT(0.5, y)
     end
 
-    local function marker(p, size)
-      N.DRAW_MARKER(1, p[1], p[2], p[3] - 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        size, size, 1.0, 255, 200, 0, 120, false, false, 2, false, 0, 0, false)
+    local function marker(x, y, z, size, r, g, b)
+      N.DRAW_MARKER(1, x, y, z - 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        size, size, 1.0, r or 255, g or 200, b or 0, 120, false, false, 2, false, 0, 0, false)
     end
 
     -- true sekali setelah tombol ditahan selama ms
@@ -17754,15 +17785,15 @@ local function createSupirBus()
     local function blipAlive(b)
       return b ~= nil and (not N.DOES_BLIP_EXIST or yes(N.DOES_BLIP_EXIST(b)))
     end
-    local function showRoute(p)
+    local function showRoute(x, y, z)
       if routeBlip and not blipAlive(routeBlip) then routeBlip = nil end
       if not routeBlip then
-        routeBlip = N.ADD_BLIP_FOR_COORD(p[1], p[2], p[3])
+        routeBlip = N.ADD_BLIP_FOR_COORD(x, y, z)
         if not routeBlip or routeBlip == 0 then routeBlip = nil; return end
         N.SET_BLIP_SPRITE(routeBlip, 1)
         N.SET_BLIP_COLOUR(routeBlip, 5)
       else
-        N.SET_BLIP_COORDS(routeBlip, p[1], p[2], p[3])
+        N.SET_BLIP_COORDS(routeBlip, x, y, z)
       end
       N.SET_BLIP_ALPHA(routeBlip, 255)
       N.SET_BLIP_ROUTE(routeBlip, true)
@@ -17811,26 +17842,117 @@ local function createSupirBus()
       holdAt, mustRelease = nil, true
     end
 
-    -- geser satu halte ke jalan per frame (tanpa pointer, tanpa lonjakan beban)
-    local function snapOne(i)
-      local p = STOPS[i]
-      local x, y, z = p[1], p[2], p[3]
-      if yes(N.IS_POINT_ON_ROAD(x, y, z, 0)) then snapped[i] = { x, y, z }; return end
+    ----------------------------------------------------------------
+    -- LETAKKAN HALTE DI TEPI KANAN JALAN (lajur kita)
+    ----------------------------------------------------------------
+    -- Cuma pakai IS_POINT_ON_ROAD (tanpa pointer) dan dikerjakan SATU langkah per frame:
+    --   tahap 0       : cari titik jalan terdekat dari koordinat perkiraan
+    --   tahap 1..NANG : coba tiap arah, cari sumbu jalan (arah dengan jalan terpanjang, condong
+    --                   ke arah jalan bus datang dari halte sebelumnya)
+    --   tahap NANG+1  : dari tengah jalan geser ke KANAN (relatif arah bus) sampai tepi jalan
+    -- Kanan dari arah hadap (fx, fy) = (fy, -fx).
+    local function onRoad(x, y, z) return yes(N.IS_POINT_ON_ROAD(x, y, z, 0)) end
+    local function unit(x, y)
+      local l = math.sqrt(x * x + y * y)
+      if l < 1e-6 then return 0.0, 1.0 end
+      return x / l, y / l
+    end
+    local function findCenter(x, y, z)
+      if onRoad(x, y, z) then return x, y end
       local r = 4.0
       while r <= 40.0 do
         for k = 0, 15 do
           local a = k * (math.pi / 8)
           local qx, qy = x + math.cos(a) * r, y + math.sin(a) * r
-          if yes(N.IS_POINT_ON_ROAD(qx, qy, z, 0)) then snapped[i] = { qx, qy, z }; return end
+          if onRoad(qx, qy, z) then return qx, qy end
         end
         r = r + 4.0
       end
-      snapped[i] = { x, y, z }
+      return nil
+    end
+    local function runLen(cx, cy, z, dx, dy)      -- panjang jalan menyambung ke satu arah (m)
+      local n = 0.0
+      for k = 1, 12 do
+        if onRoad(cx + dx * k * 2.0, cy + dy * k * 2.0, z) then n = n + 2.0 else break end
+      end
+      return n
+    end
+    local function findEdge(cx, cy, z, rx, ry)     -- jarak dari tengah sampai tepi kanan jalan (m)
+      local edge, gap = 0.0, 0
+      for k = 1, 25 do
+        if onRoad(cx + rx * k, cy + ry * k, z) then edge, gap = k, 0
+        else
+          gap = gap + 1
+          if gap > CURB_MAX_GAP then break end
+        end
+      end
+      return edge
+    end
+    local function fwdFromHeading(h)
+      local r = math.rad(h)
+      return -math.sin(r), math.cos(r)
+    end
+
+    -- true kalau semua halte sudah selesai diproses
+    local function snapWork()
+      if snapIdx > #ROUTE then return true end
+      local st = ROUTE[snapIdx]
+      local prev = (snapIdx == 1) and SPAWN or ROUTE[snapIdx - 1]
+
+      if st.fixed then            -- terminal / halte yang dikunci: apa adanya
+        local fx, fy = fwdFromHeading(st.h or SPAWN.h)
+        snapped[snapIdx] = { x = st.x, y = st.y, z = st.z, fx = fx, fy = fy, lane = false,
+                             terminal = st.terminal, name = st.name }
+        snapIdx, snapPh = snapIdx + 1, 0
+        return snapIdx > #ROUTE
+      end
+
+      if snapPh == 0 then
+        local vx, vy = unit(st.x - prev.x, st.y - prev.y)   -- arah datang (halte sebelumnya -> ini)
+        local cx, cy = findCenter(st.x, st.y, st.z)
+        sn = { cx = cx, cy = cy, vx = vx, vy = vy, bx = vx, by = vy, bs = -1.0 }
+        if not cx then                                      -- tidak ada jalan ketemu: pakai apa adanya
+          snapped[snapIdx] = { x = st.x, y = st.y, z = st.z, fx = vx, fy = vy, lane = false, name = st.name }
+          snapIdx, snapPh = snapIdx + 1, 0
+          return snapIdx > #ROUTE
+        end
+        if st.h then                                        -- arah dipaksa lewat konfigurasi
+          sn.bx, sn.by = fwdFromHeading(st.h)
+          snapPh = NANG + 1
+        else
+          snapPh = 1
+        end
+        return false
+      end
+
+      if snapPh <= NANG then
+        local th = math.rad((snapPh - 1) * (180.0 / NANG))
+        local dx, dy = math.cos(th), math.sin(th)
+        local len = runLen(sn.cx, sn.cy, st.z, dx, dy) + runLen(sn.cx, sn.cy, st.z, -dx, -dy)
+        local score = len + 6.0 * math.abs(dx * sn.vx + dy * sn.vy)   -- condong ke arah datang (pemutus seri)
+        if score > sn.bs then sn.bs, sn.bx, sn.by = score, dx, dy end
+        snapPh = snapPh + 1
+        if snapPh > NANG then                               -- sumbu terpilih; tentukan arahnya (+/-)
+          if sn.bx * sn.vx + sn.by * sn.vy < 0 then sn.bx, sn.by = -sn.bx, -sn.by end
+        end
+        return false
+      end
+
+      -- tahap akhir: geser ke tepi kanan
+      local fx, fy = sn.bx, sn.by
+      local rx, ry = fy, -fx
+      local edge = findEdge(sn.cx, sn.cy, st.z, rx, ry)
+      local off = edge - CURB_INSET
+      if off < 0 then off = 0 end
+      snapped[snapIdx] = { x = sn.cx + rx * off, y = sn.cy + ry * off, z = st.z, fx = fx, fy = fy,
+                           lane = true, name = st.name }
+      snapIdx, snapPh = snapIdx + 1, 0
+      return snapIdx > #ROUTE
     end
 
     local function stepPrepare(t)
-      if not snapped then snapped, snapIdx = {}, 0 end
-      if snapIdx < #STOPS then snapIdx = snapIdx + 1; snapOne(snapIdx); return end
+      if not snapped then snapped, snapIdx, snapPh = {}, 1, 0 end
+      if not snapWork() then return end      -- hitung halte di tepi kanan jalan, 1 langkah per frame
       -- bus: pakai ulang kalau masih ada
       if exists(bus) and not yes(N.IS_VEHICLE_DRIVEABLE(bus, false)) then bus = nil end
       if exists(bus) then
@@ -17862,7 +17984,7 @@ local function createSupirBus()
 
     -- turunkan penumpang (sebagian; semua di halte terakhir)
     local function beginUnload(t)
-      local last = job.i == #STOPS
+      local last = job.i == #ROUTE
       N.SET_VEHICLE_DOOR_OPEN(bus, 0, false, false)
       N.SET_VEHICLE_DOOR_OPEN(bus, 1, false, false)
       job.leaving = {}
@@ -17882,7 +18004,7 @@ local function createSupirBus()
         job.riding[k] = nil
       end
       job.leaving = nil
-      if job.i == #STOPS then
+      if job.i == #ROUTE then
         N.SET_VEHICLE_DOOR_SHUT(bus, 0, false)
         N.SET_VEHICLE_DOOR_SHUT(bus, 1, false)
         addMoney(PAY_STOP)
@@ -17975,12 +18097,15 @@ local function createSupirBus()
         end
       end
       if t < msgUntil then text(msg, 0.80) end
-      local x, y = N.GET_ENTITY_COORDS(ped, true)
+      local x, y, z = N.GET_ENTITY_COORDS(ped, true)
+      if DEBUG_COORD and x then
+        text(string.format("X %.2f  Y %.2f  Z %.2f  H %.1f", x, y, z or 0.0, N.GET_ENTITY_HEADING(ped) or 0.0), 0.30)
+      end
       local function dist(px, py) return math.sqrt((x - px) ^ 2 + (y - py) ^ 2) end
 
       if not job then
         if dist(DEPOT.x, DEPOT.y) > 40 or yes(N.IS_PED_IN_ANY_VEHICLE(ped, false)) then return end
-        marker({ DEPOT.x, DEPOT.y, DEPOT.z }, 1.5)
+        marker(DEPOT.x, DEPOT.y, DEPOT.z, 1.5)
         if dist(DEPOT.x, DEPOT.y) < 2.0 then
           text("Tahan ~y~[PANAH KANAN]~w~ untuk jadi supir bus", 0.88)
           if held(700) then start() end
@@ -18006,18 +18131,54 @@ local function createSupirBus()
       end
 
       local p = snapped[job.i]
-      marker(p, 6.0)
-      text(string.format("Halte %d/%d  |  Penumpang %d  |  Gaji $%d", job.i, #STOPS, riderCount(), job.earned), 0.92)
+      local isTerm = p.terminal == true
+      if isTerm then marker(p.x, p.y, p.z, 8.0, 80, 200, 80) else marker(p.x, p.y, p.z, 5.0) end
+      text(string.format("%s (%d/%d)  |  Penumpang %d  |  Gaji $%d", p.name or "Halte", job.i, #ROUTE,
+        riderCount(), job.earned), 0.92)
 
       if job.phase == "drive" then
-        -- pasang ulang rute GPS berkala (script lain bisa mengambil alih satu-satunya rute)
+        local d = dist(p.x, p.y)
+        -- pasang ulang rute GPS berkala (script lain bisa mengambil alih satu-satunya rute).
+        -- Selagi masih jauh, GPS diarahkan ke titik sebelum halte supaya bus datang searah lajur kanan.
         if t - (job.routeAt or 0) > ROUTE_REFRESH_MS then
           job.routeAt = t
-          showRoute(p)
+          if p.lane and d > APPROACH_FAR then
+            showRoute(p.x - p.fx * APPROACH_BACK, p.y - p.fy * APPROACH_BACK, p.z)
+          else
+            showRoute(p.x, p.y, p.z)
+          end
         end
-        if dist(p[1], p[2]) < ARRIVE_RADIUS then
-          if (N.GET_ENTITY_SPEED(bus) or 0) < 0.5 then beginUnload(t)
-          else text("Berhenti di halte", 0.88) end
+        local inBus = yes(N.IS_PED_IN_VEHICLE(ped, bus, false))
+        if inBus and d < (isTerm and TERMINAL_RADIUS or ARRIVE_RADIUS) then
+          if (N.GET_ENTITY_SPEED(bus) or 0) < 0.5 then
+            -- cek lajur: bus harus sejajar marker di tepi kanan jalan
+            local inLane = true
+            if p.lane then
+              local bx, by = N.GET_ENTITY_COORDS(bus, true)
+              if bx then
+                local relx, rely = bx - p.x, by - p.y
+                local along = relx * p.fx + rely * p.fy
+                local lat   = relx * p.fy - rely * p.fx        -- + = kanan arah jalan
+                inLane = math.abs(along) <= LANE_ALONG and math.abs(lat) <= LANE_LATERAL
+              end
+            end
+            if inLane then
+              job.offAt = nil
+              beginUnload(t)
+            else
+              job.offAt = job.offAt or t
+              if t - job.offAt >= LANE_FALLBACK_MS then
+                job.offAt = nil
+                beginUnload(t)
+              else
+                text("Parkir di lajur KANAN, sejajar marker kuning", 0.88)
+              end
+            end
+          else
+            text(isTerm and "Masuk terminal, berhenti" or "Berhenti di halte (lajur kanan)", 0.88)
+          end
+        else
+          job.offAt = nil
         end
         return
       end
@@ -18102,7 +18263,7 @@ local Scripts = {
     { key = "kite",     label = "Main Layangan",    factory = createKite,
       desc = "Layangan: ~INPUT_FRONTEND_RIGHT~ ambil, X tahan terbang, Bulat gulung, Segitiga putus" },
     { key = "supirbus", label = "Supir Bus",        factory = createSupirBus,
-      desc = "Kerja supir bus di terminal Dashhound: tahan ~INPUT_FRONTEND_RIGHT~ untuk mulai/batal" },
+      desc = "Supir bus di terminal Dashhound: halte berurutan di lajur kanan, halte terakhir = terminal. Tahan ~INPUT_FRONTEND_RIGHT~ mulai/batal" },
 }
 -- Buat semua modul sekali di awal. Kalau satu gagal dimuat, yang lain tetap jalan.
 for _, s in ipairs(Scripts) do
