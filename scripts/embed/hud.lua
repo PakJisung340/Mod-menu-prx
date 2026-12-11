@@ -822,11 +822,18 @@ local function validHandle(h)
 end
 
 local mmPrevVisible = false
+local mmEverApplied = false   -- sudah pernah sukses menyembunyikan bar? (setelah itu TIDAK ada jeda lagi)
+local mmRefreshAt   = 0      -- kapan terakhir handle minimap diminta ulang (penyegaran berkala)
 
+-- Bar HP/armor/nafas bawaan GTA digambar oleh scaleform "minimap". SETUP_HEALTH_ARMOUR 3 harus dipanggil
+-- TIAP frame selagi radar tampil, tanpa terlewat satu frame pun, kalau tidak bar asli sempat muncul.
+-- JISUNG FIX (bar muncul tiba-tiba): fungsi ini sekarang dipanggil dari onFrame() di luar frame()/pcall HUD,
+-- jadi tidak ikut terlewat saat Mode Sinematik aktif atau ada error di bagian HUD lain. Jeda
+-- NativeBarsDelayMs hanya berlaku sampai penyembunyian PERTAMA berhasil (cegah minimap blank saat baru
+-- masuk game); setelah itu bar disembunyikan di frame yang sama radar tampil. Handle minimap juga
+-- disegarkan tiap 3 detik supaya handle basi (habis pause/respawn/loading) tidak membuat bar lolos.
 local function nativeHudTick(radarOn)
     if not CONFIG.HideNativeBars then return end
-    -- JISUNG FIX: jangan cuma percaya niat kita (radarOn). Kalau radar SEBENARNYA tampil karena hal lain
-    -- (habis Mode Sinematik, respawn, cutscene, script lain), bar HP/armor bawaan harus tetap disembunyikan.
     local visible = radarOn
     if not visible then
         local hid = N.IS_RADAR_HIDDEN()
@@ -836,36 +843,34 @@ local function nativeHudTick(radarOn)
         mmPrevVisible = false
         return
     end
-    -- jangan menyentuh scaleform "minimap" sebelum minimap bawaan sempat siap sendiri (hanya saat pertama kali)
-    if not radarOnSince then radarOnSince = now() end
-    if now() - radarOnSince < (tonumber(CONFIG.NativeBarsDelayMs) or 0) then return end
+    local t = now()
+    if not radarOnSince then radarOnSince = t end
+    if not mmEverApplied and t - radarOnSince < (tonumber(CONFIG.NativeBarsDelayMs) or 0) then return end
 
-    -- JISUNG FIX: tiap radar baru muncul, minta ulang handle minimap (handle lama bisa basi -> bar asli lolos)
-    if not mmPrevVisible then
+    if not mmPrevVisible or t - mmRefreshAt > 3000 then
         mmPrevVisible = true
-        local h = N.REQUEST_SCALEFORM_MOVIE("minimap")   -- langsung dipakai di frame ini (tanpa jeda)
+        mmRefreshAt = t
+        local h = N.REQUEST_SCALEFORM_MOVIE("minimap")
         if validHandle(h) then mmHandle = h end
-        mmLastReq = now()
+        mmLastReq = t
     end
 
     if not validHandle(mmHandle) then
-        local t = now()
         if t - mmLastReq > 300 then
             mmLastReq = t
             mmHandle = N.REQUEST_SCALEFORM_MOVIE("minimap")
         end
         return
     end
-    -- tunggu scaleform minimap selesai dimuat (kalau native-nya ada) sebelum dipakai
     local loaded = N.HAS_SCALEFORM_MOVIE_LOADED(mmHandle)
     if loaded ~= nil and not truthy(loaded) then return end
 
-    -- SETUP_HEALTH_ARMOUR 3 = sembunyikan bar HP & armor bawaan (dipanggil tiap frame)
     if truthy(N.BEGIN_SCALEFORM_MOVIE_METHOD(mmHandle, "SETUP_HEALTH_ARMOUR")) then
         N.SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT(3)
         N.END_SCALEFORM_MOVIE_METHOD()
+        mmEverApplied = true
     else
-        mmHandle = nil          -- JISUNG FIX: handle basi -> minta ulang di frame berikutnya
+        mmHandle = nil          -- handle basi -> minta ulang di frame berikutnya
         mmLastReq = 0
     end
 end
@@ -1205,8 +1210,7 @@ local function frame()
     local warm = warmupActive()
     updateRadar(inVeh, veh, warm)
     radarKickTick()
-    -- sembunyikan bar HP/armor bawaan setiap kali minimap tampil: di kendaraan ATAU masa pemanasan radar
-    nativeHudTick(CONFIG.RadarAlways or (inVeh and hudShown) or warm)
+    -- bar HP/armor bawaan disembunyikan dari onFrame() (lihat nativeHudTick), bukan di sini
     updateVoice()
     alcoholTick()
 
@@ -1237,6 +1241,8 @@ end
 local prevOnFrame = onFrame
 function onFrame()
     if prevOnFrame then prevOnFrame() end
+    -- Selalu dijalankan (terpisah dari HUD buatan): Mode Sinematik / error HUD tidak boleh melewatkan frame
+    pcall(nativeHudTick, lastShownApplied == true)
     if _G.CinemaActive then return end          -- Mode Sinematik: HUD buatan disembunyikan
     local ok, err = pcall(frame)
     if not ok then
