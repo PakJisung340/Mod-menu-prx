@@ -16780,6 +16780,249 @@ local function createKite()
 
     return { onFrame = onFrame, onActivate = onActivate, onShutdown = onShutdown }
 end
+local function createSupirBus()
+    --[[
+      supir_bus.lua -- pekerjaan supir bus
+        - Datangi terminal Dashhound (ikon bus di peta), TAHAN panah kanan untuk mulai.
+        - Naiki bus, ikuti rute GPS, berhenti di tiap halte. Penumpang naik/turun.
+        - Gaji per halte + bonus selesai rute (bonus berkurang kalau bus rusak).
+        - Batal: TAHAN panah kanan 2 detik saat bekerja.
+    ]]
+    local DEPOT = { x = 453.5, y = -607.8, z = 28.5 }
+    local SPAWN = { x = 462.2, y = -605.1, z = 28.5, h = 215.0 }
+    -- perkiraan titik halte; otomatis digeser ke jalan terdekat
+    local STOPS = {
+      { 307.0, -766.0, 29.2 }, { 114.0, -785.0, 31.3 }, { -173.0, -818.0, 31.0 },
+      { -274.0, -825.0, 31.7 }, { -503.0, -668.0, 33.0 }, { -692.0, -670.0, 30.8 },
+      { -250.0, -887.0, 30.6 }, { 355.0, -1064.0, 29.4 },
+    }
+    local PAY_STOP, PAY_BONUS = 150, 1000
+    local PEDS = { "a_m_y_business_01", "a_f_y_tourist_01", "a_m_m_skater_01" }
+    local KEY, SEATS = 175, 6
+
+    local N = setmetatable({}, { __index = function(t, k)
+      local fn = function(...)
+        local f = Native and Native[k]
+        if f then return f(...) end
+      end
+      rawset(t, k, fn)
+      return fn
+    end })
+    local function yes(v) return v == true or (type(v) == "number" and v ~= 0) end
+
+    local job, holdAt, mustRelease, depotBlip, lastErr
+    local msg, msgUntil = "", 0
+    local function say(s) msg, msgUntil = s, N.GET_GAME_TIMER() + 4000 end
+
+    local function text(s, y)
+      N.SET_TEXT_FONT(4); N.SET_TEXT_SCALE(0.4, 0.4); N.SET_TEXT_COLOUR(255, 255, 255, 235)
+      N.SET_TEXT_OUTLINE(); N.SET_TEXT_CENTRE(true)
+      N.BEGIN_TEXT_COMMAND_DISPLAY_TEXT("STRING")
+      N.ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME(s)
+      N.END_TEXT_COMMAND_DISPLAY_TEXT(0.5, y)
+    end
+
+    local function marker(p, size)
+      N.DRAW_MARKER(1, p[1], p[2], p[3] - 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        size, size, 1.0, 255, 200, 0, 120, false, false, 2, false, 0, 0, false)
+    end
+
+    -- true sekali setelah tombol ditahan selama ms
+    local function held(ms)
+      local down = yes(N.IS_CONTROL_PRESSED(0, KEY)) or yes(N.IS_DISABLED_CONTROL_PRESSED(0, KEY))
+      if Menu and Menu.blocked then down = false end
+      if not down then holdAt, mustRelease = nil, false; return false end
+      if mustRelease then return false end
+      holdAt = holdAt or N.GET_GAME_TIMER()
+      if N.GET_GAME_TIMER() - holdAt < ms then return false end
+      holdAt, mustRelease = nil, true
+      return true
+    end
+
+    local function loadModel(name)
+      local h = N.GET_HASH_KEY(name)
+      N.REQUEST_MODEL(h)
+      for _ = 1, 100 do
+        if yes(N.HAS_MODEL_LOADED(h)) then return h end
+        Wait(50)
+      end
+    end
+
+    local function snapToRoad(p)
+      local buf = native.alloc(24)
+      if yes(N.GET_CLOSEST_VEHICLE_NODE(p[1], p[2], p[3], buf, 1, 3.0, 0.0)) then
+        local x, y, z = native.peek(buf, "f32", 0), native.peek(buf, "f32", 8), native.peek(buf, "f32", 16)
+        if math.abs(x - p[1]) < 60 and math.abs(y - p[2]) < 60 then p = { x, y, z + 0.5 } end
+      end
+      native.free(buf)
+      return p
+    end
+
+    local function addMoney(amount)
+      local ped = N.PLAYER_PED_ID()
+      local model = N.GET_ENTITY_MODEL(ped)
+      for i, name in ipairs({ "player_zero", "player_one", "player_two" }) do
+        -- bandingkan 32 bit saja (hash bisa signed/unsigned)
+        if (model & 0xFFFFFFFF) == (N.GET_HASH_KEY(name) & 0xFFFFFFFF) then
+          local stat = N.GET_HASH_KEY("SP" .. (i - 1) .. "_TOTAL_CASH")
+          local buf = native.alloc(8)
+          if yes(N.STAT_GET_INT(stat, buf, -1)) then
+            N.STAT_SET_INT(stat, native.peek(buf, "i32") + amount, true)
+          end
+          native.free(buf)
+        end
+      end
+    end
+
+    local function route(p)
+      if job.blip then N.REMOVE_BLIP(job.blip) end
+      job.blip = N.ADD_BLIP_FOR_COORD(p[1], p[2], p[3])
+      N.SET_BLIP_ROUTE(job.blip, true)
+    end
+
+    local function finish(reason)
+      if not job then return end
+      if job.blip then N.REMOVE_BLIP(job.blip) end
+      for _, p in ipairs(job.riders) do
+        if yes(N.DOES_ENTITY_EXIST(p)) then N.TASK_LEAVE_VEHICLE(p, job.bus, 0); N.SET_PED_AS_NO_LONGER_NEEDED(p) end
+      end
+      if job.bus then -- native ini menerima pointer ke handle
+        local buf = native.alloc(8)
+        native.poke(buf, "i32", job.bus)
+        N.SET_VEHICLE_AS_NO_LONGER_NEEDED(buf)
+        native.free(buf)
+      end
+      job = nil
+      say(reason)
+    end
+
+    local function start()
+      job = { riders = {}, i = 1, earned = 0, loading = true }
+      local mine = job
+      CreateThread(function()
+        local h = loadModel("bus")
+        if job ~= mine then return end
+        if not h then return finish("Model bus gagal dimuat") end
+        job.bus = N.CREATE_VEHICLE(h, SPAWN.x, SPAWN.y, SPAWN.z, SPAWN.h, false, false)
+        N.SET_MODEL_AS_NO_LONGER_NEEDED(h)
+        if not job.bus or job.bus == 0 then job.bus = nil; return finish("Bus gagal dibuat") end
+        N.SET_ENTITY_AS_MISSION_ENTITY(job.bus, true, true)
+        N.SET_VEHICLE_ON_GROUND_PROPERLY(job.bus)
+        N.SET_PED_INTO_VEHICLE(N.PLAYER_PED_ID(), job.bus, -1)
+        job.stops = {}
+        for i, p in ipairs(STOPS) do job.stops[i] = snapToRoad(p) end
+        job.loading = false
+        route(job.stops[1])
+        say("Shift dimulai. Antar penumpang ke tiap halte!")
+      end)
+    end
+
+    local function serveStop()
+      local mine = job
+      job.loading = true
+      CreateThread(function()
+        local bus, last = mine.bus, mine.i == #mine.stops
+        N.SET_VEHICLE_DOOR_OPEN(bus, 0, false, false)
+        -- turunkan sebagian penumpang (semua di halte terakhir)
+        for k = #mine.riders, 1, -1 do
+          if last or k % 2 == 1 then
+            local p = table.remove(mine.riders, k)
+            N.TASK_LEAVE_VEHICLE(p, bus, 0)
+            N.SET_PED_AS_NO_LONGER_NEEDED(p)
+          end
+        end
+        Wait(2000)
+        if job ~= mine then return end
+        if not last then
+          local seat = 0
+          for _ = 1, math.random(1, 3) do
+            while seat < SEATS and not yes(N.IS_VEHICLE_SEAT_FREE(bus, seat)) do seat = seat + 1 end
+            if seat >= SEATS then break end
+            local h = loadModel(PEDS[math.random(#PEDS)])
+            if job ~= mine then return end
+            if h then
+              local x, y, z = N.GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(bus, 3.5, 3.0, 0.0)
+              local p = N.CREATE_PED(4, h, x, y, z, 0.0, false, false)
+              N.SET_MODEL_AS_NO_LONGER_NEEDED(h)
+              if p and p ~= 0 then
+                N.SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(p, true)
+                N.TASK_ENTER_VEHICLE(p, bus, 8000, seat, 1.0, 1, 0)
+                mine.riders[#mine.riders + 1] = p
+                seat = seat + 1
+              end
+            end
+          end
+          Wait(8500)
+          if job ~= mine then return end
+        end
+        N.SET_VEHICLE_DOOR_SHUT(bus, 0, false)
+        addMoney(PAY_STOP)
+        mine.earned = mine.earned + PAY_STOP
+        if last then
+          local hp = math.max(0, math.min(1000, N.GET_ENTITY_HEALTH(bus) or 0))
+          local bonus = math.floor(PAY_BONUS * hp / 1000)
+          addMoney(bonus)
+          return finish("Rute selesai! Total gaji $" .. (mine.earned + bonus))
+        end
+        mine.i, mine.loading = mine.i + 1, false
+        route(mine.stops[mine.i])
+        say("+$" .. PAY_STOP .. "  Lanjut ke halte berikutnya")
+      end)
+    end
+
+    local function frame()
+      if yes(N.GET_IS_LOADING_SCREEN_ACTIVE()) or yes(N.IS_PAUSE_MENU_ACTIVE()) then return end
+      local ped = N.PLAYER_PED_ID()
+      if not ped or ped == 0 then return end
+      if not depotBlip then
+        depotBlip = N.ADD_BLIP_FOR_COORD(DEPOT.x, DEPOT.y, DEPOT.z)
+        N.SET_BLIP_SPRITE(depotBlip, 513)
+        N.SET_BLIP_AS_SHORT_RANGE(depotBlip, true)
+      end
+      if N.GET_GAME_TIMER() < msgUntil then text(msg, 0.80) end
+      local x, y = N.GET_ENTITY_COORDS(ped, true)
+      local function dist(px, py) return math.sqrt((x - px) ^ 2 + (y - py) ^ 2) end
+
+      if not job then
+        if dist(DEPOT.x, DEPOT.y) > 40 or yes(N.IS_PED_IN_ANY_VEHICLE(ped, false)) then return end
+        marker({ DEPOT.x, DEPOT.y, DEPOT.z }, 1.5)
+        if dist(DEPOT.x, DEPOT.y) < 2.0 then
+          text("Tahan ~y~[PANAH KANAN]~w~ untuk jadi supir bus", 0.88)
+          if held(700) then start() end
+        end
+        return
+      end
+
+      if yes(N.IS_PED_DEAD_OR_DYING(ped, true)) then return finish("Shift batal") end
+      if held(2000) then return finish("Shift dibatalkan") end
+      if not job.stops then return end
+      if not yes(N.DOES_ENTITY_EXIST(job.bus)) or not yes(N.IS_VEHICLE_DRIVEABLE(job.bus, false)) then
+        return finish("Bus rusak, shift batal")
+      end
+      if not yes(N.IS_PED_IN_VEHICLE(ped, job.bus, false)) then
+        text("Kembali ke bus!", 0.88); return
+      end
+      local p = job.stops[job.i]
+      marker(p, 6.0)
+      text(string.format("Halte %d/%d  |  Penumpang %d  |  Gaji $%d", job.i, #job.stops, #job.riders, job.earned), 0.92)
+      if job.loading then
+        N.DISABLE_CONTROL_ACTION(0, 71, true) -- gas
+        N.DISABLE_CONTROL_ACTION(0, 75, true) -- keluar kendaraan
+        text("Penumpang naik/turun...", 0.88)
+      elseif dist(p[1], p[2]) < 8.0 then
+        if (N.GET_ENTITY_SPEED(job.bus) or 0) < 0.5 then serveStop()
+        else text("Berhenti di halte", 0.88) end
+      end
+    end
+
+    local function onShutdown()
+      finish("Shift selesai")
+      if depotBlip then N.REMOVE_BLIP(depotBlip); depotBlip = nil end
+      holdAt, mustRelease, msgUntil = nil, false, 0
+    end
+
+    return { onFrame = frame, onShutdown = onShutdown }
+end
 ----------------------------------------------------------------------
 -- KONFIGURASI HUB (ubah di sini kalau tombol tidak cocok)
 ----------------------------------------------------------------------
@@ -16840,6 +17083,8 @@ local Scripts = {
       desc = "Kamera bebas + jalur keyframe + rekam: tahan ~INPUT_FRONTEND_LB~+~INPUT_FRONTEND_RB~ untuk masuk/keluar" },
     { key = "kite",     label = "Main Layangan",    factory = createKite,
       desc = "Layangan: ~INPUT_FRONTEND_RIGHT~ ambil, X tahan terbang, Bulat gulung, Segitiga putus" },
+    { key = "supirbus", label = "Supir Bus",        factory = createSupirBus,
+      desc = "Kerja supir bus di terminal Dashhound: tahan ~INPUT_FRONTEND_RIGHT~ untuk mulai/batal" },
 }
 -- Buat semua modul sekali di awal. Kalau satu gagal dimuat, yang lain tetap jalan.
 for _, s in ipairs(Scripts) do
@@ -17042,7 +17287,7 @@ local function drawMenu()
     local n      = #Scripts
     local cx     = 0.5
     local top    = 0.20
-    local rowH   = 0.050
+    local rowH   = 0.043 -- dirapatkan supaya 13 baris muat di layar
     local panelW = 0.38
     local panelH = 0.135 + n * rowH + 0.095
     local cy     = top + panelH / 2
