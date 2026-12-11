@@ -15500,15 +15500,15 @@ local function createSupirBus()
     --   name = "..."  nama halte yang tampil di layar
     -- Mau tambah/ubah halte: cukup edit/sisipkan baris di sini, urutannya yang jadi rute.
     local ROUTE = {
-      { name = "Halte 1", x =  307.2, y =  -766.1, z = 29.2 },
-      { name = "Halte 2", x =  114.0, y =  -785.0, z = 31.3 },
-      { name = "Halte 3", x = -173.0, y =  -818.0, z = 31.0 },
-      { name = "Halte 4", x = -712.8, y =  -827.6, z = 30.8 },
-      { name = "Halte 5", x = -692.0, y =  -670.0, z = 30.8 },
-      { name = "Halte 6", x = -503.0, y =  -668.0, z = 33.0 },
-      { name = "Halte 7", x = -271.5, y =  -824.4, z = 31.7 },
-      { name = "Halte 8", x = -250.0, y =  -887.0, z = 30.6 },
-      { name = "Halte 9", x =  355.8, y = -1064.5, z = 29.4 },
+      { name = "Halte 1", x =  307.2, y =  -766.1, z = 29.2, fixed = true },
+      { name = "Halte 2", x =  114.0, y =  -785.0, z = 31.3, fixed = true },
+      { name = "Halte 3", x = -173.0, y =  -818.0, z = 31.0, fixed = true },
+      { name = "Halte 4", x = -712.8, y =  -827.6, z = 30.8, fixed = true },
+      { name = "Halte 5", x = -692.0, y =  -670.0, z = 30.8, fixed = true },
+      { name = "Halte 6", x = -503.0, y =  -668.0, z = 33.0, fixed = true },
+      { name = "Halte 7", x = -271.5, y =  -824.4, z = 31.7, fixed = true },
+      { name = "Halte 8", x = -250.0, y =  -887.0, z = 30.6, fixed = true },
+      { name = "Halte 9", x =  355.8, y = -1064.5, z = 29.4, fixed = true },
       -- TERAKHIR: terminal pengambilan bus. Tidak digeser; di sini job selesai.
       { name = "Terminal Dashhound", x = SPAWN.x, y = SPAWN.y, z = SPAWN.z, h = SPAWN.h,
         terminal = true, fixed = true },
@@ -15565,7 +15565,7 @@ local function createSupirBus()
 
     local function marker(x, y, z, size, r, g, b)
       N.DRAW_MARKER(1, x, y, z - 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        size, size, 1.0, r or 255, g or 200, b or 0, 120, false, false, 2, false, 0, 0, false)
+        size, size, 3.0, r or 255, g or 200, b or 0, 120, false, false, 2, false, 0, 0, false)
     end
 
     -- true sekali setelah tombol ditahan selama ms
@@ -15712,6 +15712,21 @@ local function createSupirBus()
     local function fwdFromHeading(h)
       local r = math.rad(h)
       return -math.sin(r), math.cos(r)
+    end
+
+    -- Tinggi tanah di (x, y). Z di tabel ROUTE cuma perkiraan; kalau meleset dari tanah asli,
+    -- marker kuning tertanam di bawah aspal / melayang dan tidak kelihatan (kasus Halte 4).
+    -- Buffer dialokasi SEKALI dan dipakai ulang (pola sama dengan jisung_menu.lua).
+    local gzBuf
+    local function groundZ(x, y, zProbe)
+      if not (native and native.alloc and native.peek) then return nil end
+      gzBuf = gzBuf or native.alloc(8)
+      if not gzBuf then return nil end
+      if yes(N.GET_GROUND_Z_FOR_3D_COORD(x, y, zProbe, gzBuf, false, false)) then
+        local g = native.peek(gzBuf, "f32")
+        if type(g) == "number" and g > -100.0 and g < 800.0 then return g end
+      end
+      return nil
     end
 
     -- posisi awal (perkiraan) semua halte; dihitung ulang tepat saat bus mendekat
@@ -15973,6 +15988,20 @@ local function createSupirBus()
       local p = snapped[job.i]
       if job.phase == "drive" and not p.solved and dist(p.x, p.y) < SOLVE_RADIUS then
         solveStop(job.i); p = snapped[job.i]
+      end
+      -- Koreksi tinggi (Z) halte aktif ke tanah asli supaya marker kuning selalu kelihatan.
+      -- Konvensi: p.z = tinggi badan (tanah + 1.0); marker digambar di p.z - 1.0.
+      if job.phase == "drive" and p.solved and not p.terminal and dist(p.x, p.y) < 160.0
+         and t - (p.gzAt or 0) > 700 then
+        p.gzAt = t
+        local g = groundZ(p.x, p.y, p.z + 8.0)
+        if g then
+          p.z, p.gzOk = g + 1.0, true
+        elseif not p.gzOk and dist(p.x, p.y) < 60.0 then
+          -- tanah tidak terbaca (collision belum dimuat): ikut tinggi bus
+          local _, _, bz = N.GET_ENTITY_COORDS(bus, true)
+          if bz then p.z = bz - 0.4 end
+        end
       end
       local isTerm = p.terminal == true
       if isTerm then marker(p.x, p.y, p.z, 8.0, 80, 200, 80) else marker(p.x, p.y, p.z, 5.0) end
