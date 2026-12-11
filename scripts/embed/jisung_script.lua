@@ -9,7 +9,7 @@
     4. Memancing       (fishing.lua)
     5. Lift System     (lift_system.lua)
     6. Mie Gacoan     (gacoan_shop.lua)
-    7. Polisi Job     (polisi_job.lua)
+    7. Polisi Job     (patroli + callout dispatch)
     8. Ojek Job       (ojek_job.lua)
     9. Sholat Jamaah  (sholat_jamaah.lua)
     10. Joget Sadbor   (joget_sadbor.lua)
@@ -7175,37 +7175,18 @@ end
 ----------------------------------------------------------------------
 local function createPolisi()
     --[[
-        POLISI JOB SCRIPT (versi aman -- pola sama seperti ojek_job.lua)
-        - Marker on-duty / off-duty di Mission Row PD
-        - OFF DUTY: di marker hanya muncul petunjuk [>] ON DUTY.
-          Tekan PANAH KANAN -> muncul MENU PILIHAN di pojok KANAN ATAS:
-            Panah atas/bawah       = geser pilihan
-            ENTER                  = pilih -> karakter berubah & otomatis ON DUTY
-            Panah kiri / Backspace = tutup menu (juga tertutup kalau menjauh dari marker)
-            1. s_m_y_hwaycop_01  (Polantas)
-            2. s_m_y_cop_01      (Polisi PDH)
-            3. s_m_y_sheriff_01  (Polisi PDL)
-        - ON DUTY: di marker hanya muncul [E] OFF DUTY, tanpa menu.
-          OFF DUTY otomatis mengembalikan karakter asli.
-        - ON DUTY : ganti model ke pilihan, armor + senjata polisi, polisi NPC tidak mengejar
+        POLISI JOB -- PATROLI & CALLOUT
+        - Marker on-duty / off-duty di Mission Row PD (D-pad kanan -> pilih seragam -> X -> ON DUTY; OFF DUTY = X)
+        - ON DUTY : ganti model, armor + senjata polisi, polisi NPC tidak mengejar
         - OFF DUTY: senjata script dicopot, model asli dikembalikan
-        - Blip kantor polisi di peta (biru = OFF DUTY, merah = ON DUTY)
-        FITUR POLANTAS (hanya kalau ON DUTY sebagai Polantas) -- tekan F6:
-          * Tilang    : hentikan kendaraan di depan, periksa SIM/STNK/kelengkapan,
-                        pilih pelanggaran + denda (acuan UU LLAJ), terbitkan slip biru / merah
-          * Razia     : pasang pos razia (cone + blip), kendaraan lewat terjaring & antre diperiksa
-          * Laka Lantas: laporan dispatch / simulasi, lalu amankan TKP -> periksa korban ->
-                        ambulans -> keterangan -> olah TKP -> derek -> Laporan Polisi
-          * Speed Gun : radar kecepatan, hentikan target -> tilang dengan kecepatan terukur
-          * Tes Alkohol / TNKB : di menu tilang & pemeriksaan surat
-          * Gatur     : mengatur lalu lintas di persimpangan
-        GARASI     : marker kuning di garasi kantor polisi -> [>] pilih kendaraan dinas sesuai divisi
-        FITUR PDH: Cek Identitas Warga (KTP/DPO) dan Cek Plat Nomor (ERI)
-        FITUR PDL: Razia Geledah Warga (miras / senjata tajam / narkotika)
-        (detail di blok "FITUR REALISTIS TAMBAHAN PER DIVISI", state di P.ext)
-        Ganti model dibuat NON-BLOCKING:
-        REQUEST_MODEL -> cek HAS_MODEL_LOADED tiap frame -> baru SET_PLAYER_MODEL.
-        Tidak ada while / WAIT (Velora memanggil onFrame() sendiri tiap frame).
+        - Blip kantor polisi (biru = OFF DUTY, merah = ON DUTY)
+        PATROLI (ON DUTY): dispatch masuk berkala -> D-pad KANAN terima / D-pad KIRI tolak -> menuju TKP (blip + rute)
+          Jenis panggilan: perampokan minimarket / SPBU, pengemudi mabuk, ugal-ugalan, kendaraan dicuri,
+                           baku tembak geng, jambret, keributan.
+          Di TKP: todong tersangka (bidik) -> menyerah; nyalakan siren di dekat mobil tersangka -> menepi
+                  atau kabur; X borgol; D-pad BAWAH minta backup; D-pad KIRI batalkan panggilan.
+        TODONG REALISTIS: warga ambient mengangkat tangan saat dibidik (tetap ada).
+        Ganti model NON-BLOCKING (REQUEST_MODEL -> HAS_MODEL_LOADED -> SET_PLAYER_MODEL), tanpa while/WAIT.
     --]]
     local N = HubNative -- proxy native hub: input dipalsukan saat menu hub terbuka
     Polisi = Polisi or {}
@@ -7277,7 +7258,7 @@ local function createPolisi()
     local MARKER_TYPE   = 1      -- 1 = cylinder
     local INTERACT_DIST = 1.5     -- jarak buat bisa tekan tombol
     local DRAW_DIST     = 20.0    -- jarak marker mulai kegambar
-    local CTRL_INTERACT = 51      -- E
+    local CTRL_INTERACT = 201     -- X (PS4) / A (Xbox) = INPUT_FRONTEND_ACCEPT -> OFF DUTY
     local CTRL_NEXT     = 175     -- panah kanan
     local CTRL_PREV     = 174     -- panah kiri
     local CTRL_UP       = 172     -- panah atas
@@ -7285,15 +7266,16 @@ local function createPolisi()
     local CTRL_CONFIRM  = 191     -- ENTER
     local CTRL_CONFIRM2 = 201     -- ENTER (frontend accept)
     local CTRL_BACK     = 177     -- Backspace
+    local CTRL_BACK2    = 200     -- Bulat (PS4) / B (Xbox) = INPUT_FRONTEND_CANCEL
     -- true  = karakter langsung berubah begitu pilihan digeser (tanpa ENTER)
     -- false = karakter berubah setelah menekan ENTER
     -- Posisi & ukuran menu (koordinat layar 0.0 - 1.0), pojok kanan atas
     local UI = { cx = 0.885, w = 0.19, top = 0.03, headerH = 0.045, rowH = 0.042, footerH = 0.032 }
     -- Pilihan karakter (urutan = urutan saat tekan panah kanan)
     local POLICE_MODELS = {
-        { name = "s_m_y_hwaycop_01", label = "Polantas", polantas = true },
-        { name = "s_m_y_cop_01",     label = "Polisi PDH", pdh = true },
-        { name = "s_m_y_sheriff_01", label = "Polisi PDL", pdl = true },
+        { name = "s_m_y_cop_01",     label = "Polisi Patroli" },
+        { name = "s_m_y_hwaycop_01", label = "Polisi Jalan Raya" },
+        { name = "s_m_y_sheriff_01", label = "Sheriff" },
     }
     -- Perlengkapan ON DUTY
     local DUTY_WEAPONS = {
@@ -7324,7 +7306,7 @@ local function createPolisi()
         lastErrAt      = 0,
     }
     -- Diisi di bagian FITUR POLANTAS (dideklarasikan di sini supaya bisa dipanggil dari atas)
-    local polantasReset, polantasTick
+    local patrolReset, patrolTick
     ----------------------------------------------------------------
     -- PERLENGKAPAN
     ----------------------------------------------------------------
@@ -7472,7 +7454,7 @@ local function createPolisi()
         elseif s.purpose == "switch" then
             state.appliedIndex = s.idx
             pcall(Polisi.of.randomize, newPed)   -- seragam acak
-            if polantasReset then polantasReset() end   -- state Polantas / PDH dibersihkan tiap ganti karakter
+            if patrolReset then patrolReset() end   -- panggilan aktif dibersihkan tiap ganti karakter
             giveGear(newPed) -- ganti model menghapus senjata, beri ulang
             notify("~g~[Polisi] Karakter: " .. POLICE_MODELS[s.idx].label)
         elseif s.purpose == "off" then
@@ -7533,7 +7515,7 @@ local function createPolisi()
             removeGear(pedEntity)
             setPoliceIgnore(false)
             notify("~y~[Polisi] Kamu sekarang OFF DUTY")
-            if polantasReset then polantasReset() end
+            if patrolReset then patrolReset() end
             if state.originalModel then
                 startSwap(state.originalModel, "model asli", "off")
             end
@@ -7638,7 +7620,7 @@ local function createPolisi()
         end
         -- footer
         drawRect(UI.cx, y + UI.footerH / 2, UI.w, UI.footerH, 20, 20, 20, 220)
-        local hint = state.swap and "Mengganti karakter..." or "Atas/Bawah  ENTER: ok  Kiri: tutup"
+        local hint = state.swap and "Mengganti karakter..." or "D-pad Atas/Bawah   X: ok   Kiri/Bulat: tutup"
         drawText(hint, padX, y + UI.footerH / 2 - 0.012, 0.28, 200, 200, 200, 255)
     end
     ----------------------------------------------------------------
@@ -7690,5821 +7672,48 @@ local function createPolisi()
         end
         state.dutyBlipColour = -1
     end
-    ----------------------------------------------------------------
-    -- FITUR POLANTAS (hanya aktif kalau ON DUTY sebagai Polantas)
-    --   F6 = Menu Polantas: Tilang, Razia, Laka Lantas
-    ----------------------------------------------------------------
-    local POLANTAS_MENU_KEY  = 167      -- F6
-    local SPEED_LIMIT_KMH    = 60       -- di atas ini = pelanggaran kecepatan
-    local FRONT_SEARCH_R     = 12.0
-    local INSPECT_DIST       = 15.0     -- harus sedekat ini ke kendaraan buat periksa/tilang
-    -- Peluang acak hasil pemeriksaan surat (0.0 - 1.0)
-    local CHANCE_NO_SIM      = 0.10     -- tidak punya SIM sama sekali
-    local MAX_HOLDS          = 6
-    local TOW_DRIVE_MODE     = 2883621  -- ikut jalur jalan, menyalip lalu lintas, MENEROBOS lampu merah (tanpa flag berhenti di lampu)
-    -- Ambulans Laka Lantas
-    local AMB_DRIVE_MODE     = 2883621  -- ikut jalur jalan, menyalip lalu lintas, MENEROBOS lampu merah (tanpa flag berhenti di lampu)
-    local AMB_SPEED          = 30.0     -- kecepatan menuju TKP (m/s, ~108 km/j)
-    local MAX_SEIZED         = 5        -- maks. mobil sitaan sekaligus (yang tertua otomatis diderek)
-    local RAZIA_CATCH_DIST   = 30.0     -- radius pos razia menjaring kendaraan
-    local RAZIA_MAX_QUEUE    = 4        -- maks. kendaraan menunggu diperiksa
-    local LAKA_WORK_DIST     = 40.0     -- harus di dalam radius ini buat kerja di TKP
-    local LAKA_MODEL_TIMEOUT = 6000
-    local LAKA_BLIP_COLOUR   = 1        -- merah
-    local LAKA_BLIP_SPRITE   = 1        -- 1 = lingkaran standar; berkedip merah di peta
-    -- Suara dispatch: nada notifikasi + laporan radio polisi (dipilih acak)
-    local LAKA_DISPATCH_BEEP    = { "Text_Arrive_Tone", "Phone_SoundSet_Default" }
-    local LAKA_DISPATCH_REPORTS = {
-        "SCRIPTED_SCANNER_REPORT_AH_3B_01",
-        "SCRIPTED_SCANNER_REPORT_CAR_STEAL_1_01",
-        "SCRIPTED_SCANNER_REPORT_PS_1_01",
-    }
-    -- false = TIDAK memanggil DELETE_ENTITY (native pointer, rawan crash di Velora).
-    -- Entitas yang "dihapus" disembunyikan & dipindah ke bawah peta, cone dipakai ulang.
-    -- Set true hanya kalau kamu yakin DELETE_ENTITY aman di Velora.
-    local USE_DELETE_ENTITY  = false
-    -- Pelanggaran & denda (acuan: UU No. 22/2009 tentang LLAJ, nilai = denda maksimal)
-    local PELANGGARAN = {
-        { key = "helm",      label = "Tidak pakai helm",           denda = 250000,  pasal = "Ps.291" },
-        { key = "sabuk",     label = "Tidak pakai sabuk pengaman", denda = 250000,  pasal = "Ps.289" },
-        { key = "sim0",      label = "Tidak punya SIM",            denda = 1000000, pasal = "Ps.281" },
-        { key = "sim",       label = "Tidak bawa SIM",             denda = 250000,  pasal = "Ps.288(2)" },
-        { key = "stnk",      label = "Tidak bawa STNK",            denda = 500000,  pasal = "Ps.288(1)" },
-        { key = "rambu",     label = "Langgar rambu / marka",      denda = 500000,  pasal = "Ps.287(1)" },
-        { key = "lampu",     label = "Terobos lampu merah",        denda = 500000,  pasal = "Ps.287(2)" },
-        { key = "arus",      label = "Melawan arus",               denda = 500000,  pasal = "Ps.287(1)" },
-        { key = "speed",     label = "Melebihi batas kecepatan",   denda = 500000,  pasal = "Ps.287(5)" },
-        { key = "boncengan", label = "Berboncengan lebih dari 2",  denda = 250000,  pasal = "Ps.292" },
-        { key = "knalpot",   label = "Knalpot tidak standar",      denda = 250000,  pasal = "Ps.285" },
-        { key = "tnkb",      label = "Plat nomor (TNKB) tidak sesuai", denda = 500000, pasal = "Ps.280" },
-        { key = "mabuk",     label = "Mengemudi dalam pengaruh alkohol", denda = 750000, pasal = "Ps.283" },
-        { key = "kabur",     label = "Kabur dari petugas (dikejar)", denda = 500000, pasal = "Ps.282" },
-    }
-    local LAKA_SCENARIOS = {
-        { name = "Mobil vs Motor",  a = { "blista",   "Mobil" }, b = { "faggio2", "Motor" } },
-        { name = "Mobil vs Mobil",  a = { "asea",     "Mobil" }, b = { "emperor", "Mobil" } },
-        { name = "Motor vs Motor",  a = { "faggio2",  "Motor" }, b = { "faggio",  "Motor" } },
-    }
-    local LAKA_CAUSES = {
-        { clue = "Bekas rem dan pecahan lampu menunjukkan kendaraan %s masuk persimpangan saat lampu merah." },
-        { clue = "Panjang bekas rem menunjukkan kendaraan %s melaju di atas batas kecepatan." },
-        { clue = "Kerusakan bagian belakang menunjukkan kendaraan %s tidak menjaga jarak aman." },
-        { clue = "Goresan di sisi kendaraan menunjukkan kendaraan %s pindah lajur tanpa memberi sein." },
-    }
-        local LAKA_PED_MODELS = { "a_m_y_business_01", "a_f_y_business_01" }
-    -- JISUNG PATCH: animasi korban laka (korban B). Dipilih acak dari daftar sesuai kondisinya.
-    -- Format tiap entri: { dict, nama_anim }. Kalau dict gagal dimuat dalam LAKA_ANIM_TIMEOUT ms,
-    -- otomatis fallback ke perilaku lama (pingsan = ragdoll, meninggal = health 0).
-    local LAKA_VICTIM_ANIMS = {
-        pingsan = {
-            { "random@dealgonewrong", "idle_a" },
-            { "amb@world_human_bum_slumped@male@laying_on_left_side@base", "base" },
-        },
-        meninggal = {
-            { "dead", "dead_a" },
-            { "dead", "dead_b" },
-            { "dead", "dead_c" },
-            { "dead", "dead_d" },
-        },
-    }
-    local LAKA_ANIM_TIMEOUT = 6000
-    ----------------------------------------------------------------
-    -- STATE POLANTAS
-    ----------------------------------------------------------------
-    local P = {
-        ui          = { open = false, screen = "main", cursor = 1, hideTilang = false, lakaDirect = false },
-        stats       = { tilang = 0, denda = 0, diperiksa = 0, laka = 0 },
-        holds       = {},      -- kendaraan yang sedang ditahan (tilang & razia)
-        hold        = nil,     -- kendaraan yang sedang ditangani di menu
-        seen        = {},      -- [veh]=true, sudah pernah dijaring razia
-        holdCheckAt = 0,
-        nearVeh     = nil,     -- kendaraan di samping pemain (buat petunjuk [>] TILANG)
-        nearAt      = 0,
-        razia       = nil,     -- { x, y, z, scanAt }
-        props       = { razia = {}, tkp = {} },
-        propJobs    = {},
-        conePool    = {},      -- cone yang disembunyikan, dipakai ulang
-        task        = nil,     -- progress bar { label, startAt, endAt, onDone, scenario }
-        laka        = nil,
-        spawnJob    = nil,
-        lakaNextAt  = 0,
-        autoDisabled = false,
-        autoFails    = 0,
-        clipOn      = false,   -- animasi clipboard sedang aktif (saat menilang)
-        seized      = {},      -- mobil sitaan (slip merah) menunggu derek
-        seizeCheckAt = 0,
-        killQ       = {},      -- antrian entitas yang mau disembunyikan (dikerjakan bertahap)
-        killSet     = {},
-        clipCheckAt = 0,
-        cfg = {
-            clip         = "WORLD_HUMAN_CLIPBOARD",  -- animasi pegang clipboard
-            radioAnim    = { "random@arrests", "generic_radio_chatter", 49 },  -- JISUNG PATCH: animasi bicara di radio { dict, anim, flag }
-            killPerFrame = 1,      -- maks. entitas dibersihkan per frame (hindari lonjakan native)
-            towStagger   = 4000,   -- jeda antar derek kalau memanggil lebih dari satu
-            towSpeed     = 24.0,   -- kecepatan derek menuju lokasi (m/s, ~86 km/j)
-            emgRetaskMs  = 3000,   -- beri ulang tugas nyetir ambulans/derek tiap sekian ms
-            emgStuckSpeed = 1.5,   -- di bawah kecepatan ini (m/s) dianggap macet
-            emgStuckMs   = 2000,   -- macet selama ini -> klakson + tugas nyetir diulang
-            lakaHoldRadius   = 85.0,  -- kendaraan lalu lintas dalam radius ini dari TKP ditahan diam
-            lakaHoldMax      = 16,    -- maks. kendaraan yang ditahan sekaligus (sisanya antre di belakang)
-            lakaHoldFreezeMs = 5000,  -- kalau belum berhenti setelah ini, posisi dikunci paksa
-            trace        = false,  -- true = tampilkan langkah spawn/cleanup di layar (buat cari sumber crash)
-            -- false = TIDAK memanggil GET_CLOSEST_VEHICLE_NODE_WITH_HEADING (native dengan pointer/out-param,
-            -- rawan crash di Velora tepat saat dispatch kecelakaan / keributan). Lokasi dispatch dipilih
-            -- dari P.dispatchSpots + lalu lintas sekitar. Set true hanya kalau kamu yakin aman.
-            useRoadNode  = false,
-            -- false = tanpa suara dispatch (PLAY_SOUND_FRONTEND / PLAY_POLICE_REPORT). Nyalakan kalau
-            -- dispatch sudah stabil dan kamu mau ada nada notifikasi.
-            dispatchSound = false,
-        },
-    }
-    pcall(function()
-        math.randomseed((ncall("GET_GAME_TIMER") or 0) + ((os and os.time and os.time()) or 0))
-    end)
-    -- Titik lokasi dispatch (kecelakaan, keributan, kendaraan hilang) di dekat jalan raya.
-    -- KOORDINAT INI PERKIRAAN -- cek di game & ganti sesuai peta servermu.
-    P.dispatchSpots = {
-        { x =  195.0, y =  -934.0, z = 30.0, name = "Legion Square" },
-        { x =  -75.0, y =  -820.0, z = 31.0, name = "Pillbox Hill" },
-        { x =  156.0, y = -1590.0, z = 29.5, name = "Flyover Strawberry" },
-        { x =  361.0, y = -1584.0, z = 29.0, name = "Davis" },
-        { x =  440.0, y = -1770.0, z = 28.8, name = "Rancho" },
-        { x =  110.0, y = -1945.0, z = 21.0, name = "Grove Street" },
-        { x = -365.0, y =  -130.0, z = 38.0, name = "Burton" },
-        { x = -1108.0, y = -845.0, z = 19.0, name = "La Puerta" },
-        { x = -1850.0, y = -1240.0, z = 13.0, name = "Del Perro Pier" },
-        { x = -1037.0, y = -2737.0, z = 20.0, name = "Bandara LSIA" },
-        { x =  638.0, y =     1.0, z = 82.0, name = "Vinewood" },
-        { x =  590.0, y =  2740.0, z = 42.0, name = "Harmony" },
-        { x = 1854.0, y =  3686.0, z = 34.0, name = "Sandy Shores" },
-        { x = 1700.0, y =  4920.0, z = 42.0, name = "Grapeseed" },
-        { x = -448.0, y =  6012.0, z = 31.0, name = "Paleto Bay" },
-    }
-    -- Nada dispatch (hanya kalau P.cfg.dispatchSound = true)
-    function P.dispatchBeep()
-        if not P.cfg.dispatchSound then return end
-        ncall("PLAY_SOUND_FRONTEND", -1, LAKA_DISPATCH_BEEP[1], LAKA_DISPATCH_BEEP[2], true)
-    end
-    ----------------------------------------------------------------
-    -- HELPER UMUM
-    ----------------------------------------------------------------
+    local P = {}
     local function exists(e)
         return type(e) == "number" and e ~= 0 and truthy(ncall("DOES_ENTITY_EXIST", e))
     end
-    local function unvec(a, b, c)
-        if type(a) == "number" and type(b) == "number" and type(c) == "number" then
-            return a, b, c
-        end
-        if type(a) == "table" then
-            local x, y, z = a.x or a[1], a.y or a[2], a.z or a[3]
-            if type(x) == "number" and type(y) == "number" and type(z) == "number" then
-                return x, y, z
-            end
-        end
-        return nil
+    local function distBetween(a, b)
+        local ax, ay, az = getCoords(a)
+        local bx, by, bz = getCoords(b)
+        if not (ax and bx) then return 99999.0 end
+        return dist3(ax, ay, az, bx, by, bz)
+    end
+    local function distToPoint(e, x, y, z)
+        local ex, ey, ez = getCoords(e)
+        if not ex then return 99999.0 end
+        return dist3(ex, ey, ez, x, y, z)
     end
     local function offsetXY(x, y, heading, ox, oy)
         local rad = math.rad(heading or 0.0)
-        local fx, fy = -math.sin(rad), math.cos(rad)
-        local rx, ry = math.cos(rad), math.sin(rad)
-        return x + rx * ox + fx * oy, y + ry * ox + fy * oy
+        return x + math.cos(rad) * ox - math.sin(rad) * oy,
+               y + math.sin(rad) * ox + math.cos(rad) * oy
     end
-    local function fmtRp(n)
-        local s = tostring(math.floor(n))
-        local out = s:reverse():gsub("(%d%d%d)", "%1."):reverse()
-        if out:sub(1, 1) == "." then out = out:sub(2) end
-        return "Rp" .. out
-    end
-    local function distToEntity(pedEntity, e)
-        local px, py, pz = getCoords(pedEntity)
-        local ex, ey, ez = getCoords(e)
-        if not (px and ex) then return 9999.0 end
-        return dist3(px, py, pz, ex, ey, ez)
-    end
-    function P.trace(msg)
-        if P.cfg.trace then notify("~c~[dbg] " .. msg) end
-    end
-    -- Hentikan AI & keluarkan penghuni SEBELUM entitas disembunyikan.
-    -- Kendaraan yang masih punya tugas nyetir lalu dibuang ke bawah peta = rawan crash.
-    function P.quiesce(e)
-        if truthy(ncall("IS_ENTITY_A_VEHICLE", e)) then
-            if truthy(ncall("IS_ENTITY_ATTACHED", e)) then
-                ncall("DETACH_ENTITY", e, true, true)
-            end
-            local d = ncall("GET_PED_IN_VEHICLE_SEAT", e, -1)
-            if type(d) == "number" and d ~= 0 and truthy(ncall("DOES_ENTITY_EXIST", d)) then
-                ncall("CLEAR_PED_TASKS_IMMEDIATELY", d)
-            end
-            ncall("SET_VEHICLE_SIREN", e, false)
-            ncall("SET_VEHICLE_ENGINE_ON", e, false, true, true)
-            ncall("SET_VEHICLE_FORWARD_SPEED", e, 0.0)
-        elseif truthy(ncall("IS_ENTITY_A_PED", e)) then
-            ncall("CLEAR_PED_TASKS_IMMEDIATELY", e)
-        end
-    end
-    function P.hideNow(e)
-        if not exists(e) then return end
-        ncall("SET_ENTITY_AS_MISSION_ENTITY", e, true, true)
-        P.quiesce(e)
-        if USE_DELETE_ENTITY then
-            ncall("DELETE_ENTITY", e)
-        end
-        if exists(e) then
-            -- sembunyikan & buang ke bawah peta
-            ncall("FREEZE_ENTITY_POSITION", e, true)
-            ncall("SET_ENTITY_VISIBLE", e, false, false)
-            ncall("SET_ENTITY_COLLISION", e, false, false)
-            ncall("SET_ENTITY_COORDS_NO_OFFSET", e, 0.0, 0.0, -100.0, false, false, false)
-        end
-    end
-    -- Entitas langsung dibuat tak terlihat, sisa pembersihan diantre & dikerjakan
-    -- bertahap (P.cfg.killPerFrame per frame) supaya tidak ada lonjakan native dalam satu frame.
-    local function killEntity(e, immediate)
-        if not exists(e) then return end
-        if immediate then
-            P.hideNow(e)
-            return
-        end
-        if P.killSet[e] then return end
-        P.killSet[e] = true
-        P.killQ[#P.killQ + 1] = e
-        ncall("SET_ENTITY_VISIBLE", e, false, false)
-    end
-    function P.processKills(all)
-        local n, max = 0, all and 100000 or P.cfg.killPerFrame
-        while #P.killQ > 0 and n < max do
-            local e = table.remove(P.killQ, 1)
-            P.killSet[e] = nil
-            P.hideNow(e)
-            n = n + 1
-        end
-    end
-    -- Blip dibuat sekali & dipakai ulang (tanpa REMOVE_BLIP, sama seperti blip kantor)
-    local function ensureBlip(key, x, y, z, sprite, colour, name)
-        if not N.ADD_BLIP_FOR_COORD then return nil end
-        local b = Polisi[key]
-        if b and N.DOES_BLIP_EXIST and not truthy(ncall("DOES_BLIP_EXIST", b)) then
-            b = nil
-            Polisi[key] = nil
-        end
-        if not b then
-            b = ncall("ADD_BLIP_FOR_COORD", x, y, z)
-            if type(b) ~= "number" or b == 0 then return nil end
-            ncall("SET_BLIP_SPRITE", b, sprite)
-            ncall("SET_BLIP_SCALE", b, 0.9)
-            ncall("SET_BLIP_AS_SHORT_RANGE", b, false)
-            ncall("BEGIN_TEXT_COMMAND_SET_BLIP_NAME", "STRING")
-            ncall("ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME", name)
-            ncall("END_TEXT_COMMAND_SET_BLIP_NAME", b)
-            Polisi[key] = b
-        end
-        ncall("SET_BLIP_COORDS", b, x, y, z)
-        ncall("SET_BLIP_COLOUR", b, colour)
-        ncall("SET_BLIP_ALPHA", b, 255)
-        return b
-    end
-    -- Blip area (lingkaran) untuk lokasi kecelakaan; dipakai ulang, tanpa REMOVE_BLIP
-    local function ensureAreaBlip(key, x, y, z, radius, colour)
-        if not N.ADD_BLIP_FOR_RADIUS then return nil end
-        local b = Polisi[key]
-        if b and N.DOES_BLIP_EXIST and not truthy(ncall("DOES_BLIP_EXIST", b)) then
-            b = nil
-            Polisi[key] = nil
-        end
-        if not b then
-            b = ncall("ADD_BLIP_FOR_RADIUS", x, y, z, radius)
-            if type(b) ~= "number" or b == 0 then return nil end
-            Polisi[key] = b
-        end
-        ncall("SET_BLIP_COORDS", b, x, y, z)
-        ncall("SET_BLIP_COLOUR", b, colour)
-        ncall("SET_BLIP_ALPHA", b, 110)
-        return b
-    end
-    local function hideBlip(key)
-        local b = Polisi[key]
-        if b then
-            ncall("SET_BLIP_ROUTE", b, false)
-            ncall("SET_BLIP_ALPHA", b, 0)
-        end
-    end
-    ----------------------------------------------------------------
-    -- UI: DAFTAR MENU, PROGRESS BAR
-    ----------------------------------------------------------------
-    local LUI = { cx = 0.868, w = 0.25, top = 0.03, headerH = 0.045, rowH = 0.036, footerH = 0.03 }
-    local function drawTextRight(text, xRight, y, scale, r, g, b, a)
-        ncall("SET_TEXT_FONT", 4)
-        ncall("SET_TEXT_SCALE", 0.0, scale)
-        ncall("SET_TEXT_COLOUR", r, g, b, a)
-        ncall("SET_TEXT_OUTLINE")
-        ncall("SET_TEXT_JUSTIFICATION", 2)
-        ncall("SET_TEXT_WRAP", 0.0, xRight)
-        ncall("BEGIN_TEXT_COMMAND_DISPLAY_TEXT", "STRING")
-        ncall("ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME", text)
-        ncall("END_TEXT_COMMAND_DISPLAY_TEXT", xRight, y, 0)
-    end
-    local function drawList(title, rows, cursor, hint)
-        if not N.DRAW_RECT then return end
-        local left = LUI.cx - LUI.w / 2
-        local padX = left + 0.008
-        local y    = LUI.top
-        drawRect(LUI.cx, y + LUI.headerH / 2, LUI.w, LUI.headerH, 0, 120, 255, 230)
-        drawText(title, padX, y + LUI.headerH / 2 - 0.016, 0.42, 255, 255, 255, 255)
-        y = y + LUI.headerH
-        for i, row in ipairs(rows) do
-            local cy  = y + LUI.rowH / 2
-            local sel = (i == cursor)
-            if sel then
-                drawRect(LUI.cx, cy, LUI.w, LUI.rowH, 255, 255, 255, 235)
-            else
-                drawRect(LUI.cx, cy, LUI.w, LUI.rowH, 0, 0, 0, 170)
-            end
-            local tc = sel and 0 or 255
-            if row.disabled then tc = sel and 90 or 150 end
-            drawText(row.label, padX, cy - 0.013, 0.34, tc, tc, tc, 255)
-            if row.right then
-                if row.rightGood then
-                    drawTextRight(row.right, left + LUI.w - 0.008, cy - 0.013, 0.30, 0, 170, 60, 255)
-                else
-                    drawTextRight(row.right, left + LUI.w - 0.008, cy - 0.013, 0.30, tc, tc, tc, 255)
-                end
-            end
-            y = y + LUI.rowH
-        end
-        drawRect(LUI.cx, y + LUI.footerH / 2, LUI.w, LUI.footerH, 20, 20, 20, 220)
-        drawText(hint or "Atas/Bawah  ENTER: pilih  Kiri: kembali  F6: tutup",
-            padX, y + LUI.footerH / 2 - 0.012, 0.27, 200, 200, 200, 255)
-    end
-    local function drawProgress(label, frac)
-        local cx, cy, w, h = 0.5, 0.90, 0.22, 0.018
-        drawRect(cx, cy, w + 0.006, h + 0.008, 0, 0, 0, 190)
-        drawRect(cx - w / 2 + (w * frac) / 2, cy, w * frac, h, 0, 120, 255, 230)
-        drawText(label, cx - w / 2, cy - 0.045, 0.36, 255, 255, 255, 255)
-    end
-    local function gotoScreen(screen)
-        P.ui.screen = screen
-        P.ui.cursor = 1
-    end
-    ----------------------------------------------------------------
-    -- PROGRESS TASK (periksa, olah TKP, dll.)
-    ----------------------------------------------------------------
-    local function startTask(label, ms, onDone, scenario, anim)
-        if P.task then return end
-        local pedEntity = ped()
-        P.task = { label = label, startAt = now(), endAt = now() + ms, onDone = onDone, scenario = false }
-        P.ui.open = false
-        if scenario and pedEntity and not truthy(ncall("IS_PED_IN_ANY_VEHICLE", pedEntity, false)) then
-            ncall("TASK_START_SCENARIO_IN_PLACE", pedEntity, scenario, 0, true)
-            P.task.scenario = true
-        end
-        -- animasi (non-blocking): dict diminta sekarang, animasi diputar begitu dict siap (lihat updateTask)
-        if anim and pedEntity and not truthy(ncall("IS_PED_IN_ANY_VEHICLE", pedEntity, false)) then
-            P.task.anim = anim
-            ncall("REQUEST_ANIM_DICT", anim[1])
-        end
-    end
-    local function updateTask(pedEntity)
-        local T = P.task
-        ncall("DISABLE_CONTROL_ACTION", 0, CTRL_BACK, true)
-        if T.anim and not T.animOn then
-            if truthy(ncall("HAS_ANIM_DICT_LOADED", T.anim[1])) then
-                ncall("TASK_PLAY_ANIM", pedEntity, T.anim[1], T.anim[2], 8.0, -8.0, -1, T.anim[3] or 1, 0.0, false, false, false)
-                T.animOn = true
-            else
-                ncall("REQUEST_ANIM_DICT", T.anim[1])
-            end
-        end
-        local t    = now()
-        local span = math.max(1, T.endAt - T.startAt)
-        local frac = math.min(1.0, (t - T.startAt) / span)
-        drawProgress(T.label, frac)
-        drawTextRight("Backspace: batal", 0.99, 0.955, 0.34, 255, 255, 255, 220)
-        if truthy(ncall("IS_DISABLED_CONTROL_JUST_PRESSED", 0, CTRL_BACK)) then
-            if T.scenario or T.animOn then ncall("CLEAR_PED_TASKS", pedEntity) end
-            P.task = nil
-            notify("~y~[Polantas] Dibatalkan")
-            return
-        end
-        if t >= T.endAt then
-            if T.scenario or T.animOn then ncall("CLEAR_PED_TASKS", pedEntity) end
-            P.task = nil
-            T.onDone()
-        end
-    end
-    ----------------------------------------------------------------
-    -- PROP (CONE) -- dibuat non-blocking lewat antrian
-    ----------------------------------------------------------------
-    local function queueProp(tag, x, y, z)
-        P.propJobs[#P.propJobs + 1] = { tag = tag, x = x, y = y, z = z }
-    end
-    local function updatePropJobs()
-        local job = P.propJobs[1]
-        if not job then return end
-        local hash = ncall("GET_HASH_KEY", "prop_roadcone02a")
-        if type(hash) ~= "number" or hash == 0 then
-            table.remove(P.propJobs, 1)
-            return
-        end
-        -- pakai ulang cone yang disembunyikan (tanpa membuat objek baru)
-        while #P.conePool > 0 do
-            local obj = table.remove(P.conePool)
-            if exists(obj) then
-                ncall("FREEZE_ENTITY_POSITION", obj, false)
-                ncall("SET_ENTITY_COORDS_NO_OFFSET", obj, job.x, job.y, job.z + 0.5, false, false, false)
-                ncall("SET_ENTITY_VISIBLE", obj, true, false)
-                ncall("SET_ENTITY_COLLISION", obj, true, true)
-                ncall("PLACE_OBJECT_ON_GROUND_PROPERLY", obj)
-                ncall("FREEZE_ENTITY_POSITION", obj, true)
-                local list = P.props[job.tag]
-                list[#list + 1] = obj
-                table.remove(P.propJobs, 1)
-                return
-            end
-        end
-        if not job.reqAt then
-            ncall("REQUEST_MODEL", hash)
-            job.reqAt = now()
-        end
-        if not truthy(ncall("HAS_MODEL_LOADED", hash)) then
-            if now() - job.reqAt > 4000 then table.remove(P.propJobs, 1) end
-            return
-        end
-        local obj = ncall("CREATE_OBJECT", hash, job.x, job.y, job.z + 0.5, false, false, false)
-        if type(obj) == "number" and obj ~= 0 then
-            ncall("PLACE_OBJECT_ON_GROUND_PROPERLY", obj)
-            ncall("FREEZE_ENTITY_POSITION", obj, true)
-            local list = P.props[job.tag]
-            list[#list + 1] = obj
-        end
-        table.remove(P.propJobs, 1)
-    end
-    local function clearProps(tag)
-        for i = #P.propJobs, 1, -1 do
-            if P.propJobs[i].tag == tag then table.remove(P.propJobs, i) end
-        end
-        for _, obj in ipairs(P.props[tag]) do
-            if USE_DELETE_ENTITY then
-                killEntity(obj)
-            elseif exists(obj) then
-                ncall("FREEZE_ENTITY_POSITION", obj, true)
-                ncall("SET_ENTITY_VISIBLE", obj, false, false)
-                ncall("SET_ENTITY_COLLISION", obj, false, false)
-                ncall("SET_ENTITY_COORDS_NO_OFFSET", obj, 0.0, 0.0, -100.0, false, false, false)
-                P.conePool[#P.conePool + 1] = obj
-            end
-        end
-        P.props[tag] = {}
-    end
-    ----------------------------------------------------------------
-    -- KENDARAAN YANG DITAHAN (TILANG & RAZIA)
-    ----------------------------------------------------------------
-    local function isTrafficClass(cls)
-        return type(cls) == "number" and (cls <= 12 or cls == 17 or cls == 20)
-    end
-    local function vehKind(veh)
-        local cls = ncall("GET_VEHICLE_CLASS", veh)
-        if cls == 8 then return "Motor", true end
-        return "Mobil", false
-    end
-    local function driverOf(veh)
-        local d = ncall("GET_PED_IN_VEHICLE_SEAT", veh, -1)
-        if type(d) == "number" and d ~= 0 and exists(d) then return d end
-        return nil
-    end
-    local function newRec(veh, drv, fromRazia)
-        local kind, bike = vehKind(veh)
-        local sp = ncall("GET_ENTITY_SPEED", veh)
-        local plate = ncall("GET_VEHICLE_NUMBER_PLATE_TEXT", veh)
-        return {
-            veh = veh, drv = drv, at = now(), brakeAt = 0,
-            kind = kind, bike = bike,
-            speed = ((type(sp) == "number") and sp or 0.0) * 3.6,
-            plate = (type(plate) == "string" and plate ~= "") and plate or "-",
-            checked = false, picked = {}, findings = {},
-            razia = fromRazia and true or false,
-            released = false,
-        }
-    end
-    local function recLabel(rec)
-        return rec.kind .. " " .. rec.plate
-    end
-    local function holdApply(rec)
-        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", rec.drv, true)
-        ncall("TASK_VEHICLE_TEMP_ACTION", rec.drv, rec.veh, 27, 10000)
-        ncall("BRING_VEHICLE_TO_HALT", rec.veh, 5.0, 10, false)
-        ncall("SET_VEHICLE_BRAKE_LIGHTS", rec.veh, true)
-        rec.brakeAt = now()
-    end
-    local function releaseRec(rec)
-        if rec.released then return end
-        rec.released = true
-        if exists(rec.veh) then
-            ncall("FREEZE_ENTITY_POSITION", rec.veh, false)
-            ncall("SET_VEHICLE_ENGINE_ON", rec.veh, true, true, false)
-            ncall("SET_VEHICLE_BRAKE_LIGHTS", rec.veh, false)
-            ncall("SET_VEHICLE_HANDBRAKE", rec.veh, false)
-        end
-        if rec.drv and exists(rec.drv) then
-            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", rec.drv, false)
-            ncall("CLEAR_PED_TASKS", rec.drv)
-            if exists(rec.veh) then
-                ncall("TASK_VEHICLE_DRIVE_WANDER", rec.drv, rec.veh, 12.0, 786603)
-            end
-            ncall("SET_PED_KEEP_TASK", rec.drv, true)
-        end
-    end
-    local function updateHolds()
-        local t = now()
-        if t < P.holdCheckAt then return end
-        P.holdCheckAt = t + 400
-        for i = #P.holds, 1, -1 do
-            local rec  = P.holds[i]
-            local drop = rec.released
-            if not drop then
-                if not exists(rec.veh) or not exists(rec.drv)
-                    or truthy(ncall("IS_PED_DEAD_OR_DYING", rec.drv, true)) then
-                    drop = true
-                elseif t - rec.at > 120000 and rec ~= P.hold then
-                    releaseRec(rec)
-                    drop = true
-                else
-                    if t - rec.brakeAt > 8000 then holdApply(rec) end
-                    local sp = ncall("GET_ENTITY_SPEED", rec.veh)
-                    if type(sp) == "number" and sp < 0.5 then
-                        -- sudah diam: kunci supaya NPC tidak jalan lagi selama ditilang
-                        ncall("SET_VEHICLE_HANDBRAKE", rec.veh, true)
-                        ncall("SET_VEHICLE_ENGINE_ON", rec.veh, false, true, true)
-                        ncall("SET_VEHICLE_BRAKE_LIGHTS", rec.veh, true)
-                    elseif type(sp) == "number" and t - rec.at < 8000 then
-                        -- AI kadang tidak mau berhenti: rem paksa bertahap sampai benar-benar diam
-                        ncall("SET_VEHICLE_FORWARD_SPEED", rec.veh, math.max(0.0, sp - 3.0))
-                    elseif type(sp) == "number" then
-                        -- masih bandel setelah waktu rem paksa habis: bekukan posisi (dilepas saat kendaraan dilepas)
-                        ncall("FREEZE_ENTITY_POSITION", rec.veh, true)
-                    end
-                end
-            end
-            if drop then
-                if rec == P.hold then
-                    P.hold = nil
-                    if P.ui.screen == "stop" or P.ui.screen == "pelanggaran" then gotoScreen("main") end
-                end
-                table.remove(P.holds, i)
-            end
-        end
-    end
-    local function findFrontVehicle(pedEntity)
-        local px, py, pz = getCoords(pedEntity)
-        if not px then return nil end
-        local h   = ncall("GET_ENTITY_HEADING", pedEntity) or 0.0
-        local own = ncall("GET_VEHICLE_PED_IS_IN", pedEntity, false)
-        local fx, fy = offsetXY(px, py, h, 0.0, 14.0)
-        local tries = {
-            { fx, fy, pz, FRONT_SEARCH_R },
-            { px, py, pz, FRONT_SEARCH_R + 6.0 },
-        }
-        for _, t in ipairs(tries) do
-            local veh = ncall("GET_CLOSEST_VEHICLE", t[1], t[2], t[3], t[4], 0, 70)
-            if type(veh) == "number" and veh ~= 0 and veh ~= own
-                and isTrafficClass(ncall("GET_VEHICLE_CLASS", veh)) then
-                local drv = driverOf(veh)
-                if drv and drv ~= pedEntity and not truthy(ncall("IS_PED_DEAD_OR_DYING", drv, true)) then
-                    return veh, drv
-                end
-            end
-        end
-        return nil
-    end
-    local function actStopVehicle(veh, drv)
-        local rec
-        for _, r in ipairs(P.holds) do
-            if r.veh == veh and not r.released then rec = r end
-        end
-        if not rec then
-            if #P.holds >= MAX_HOLDS then
-                notify("~y~[Polantas] Terlalu banyak kendaraan ditahan. Lepas dulu sebagian.")
-                return
-            end
-            rec = newRec(veh, drv, false)
-            holdApply(rec)
-            ncall("SET_VEHICLE_INDICATOR_LIGHTS", veh, 1, true)   -- sein kiri: menepi
-            ncall("SET_VEHICLE_BRAKE_LIGHTS", veh, true)
-            P.holds[#P.holds + 1] = rec
-            notify("~y~[Polantas] Kendaraan diberhentikan: " .. recLabel(rec) .. ". Dekati pengemudi.")
-        end
-        P.hold = rec
-        P.ui.open = true
-        P.ui.hideTilang = false
-        P.ui.lakaDirect = false
-        gotoScreen("stop")
-    end
-    local function actStopFront(pedEntity)
-        local veh, drv = findFrontVehicle(pedEntity)
-        if not veh then
-            notify("~r~[Polantas] Tidak ada kendaraan di depanmu. Hadapkan diri ke arah lalu lintas.")
-            return
-        end
-        actStopVehicle(veh, drv)
-    end
-    -- Kendaraan tepat di samping pemain (jalan kaki) -> dipakai buat petunjuk [>] TILANG
-    local function findNearbyVehicle(pedEntity)
-        if truthy(ncall("IS_PED_IN_ANY_VEHICLE", pedEntity, false)) then return nil end
-        local px, py, pz = getCoords(pedEntity)
-        if not px then return nil end
-        local veh = ncall("GET_CLOSEST_VEHICLE", px, py, pz, 5.0, 0, 70)
-        if type(veh) ~= "number" or veh == 0 then return nil end
-        if not isTrafficClass(ncall("GET_VEHICLE_CLASS", veh)) then return nil end
-        local drv = driverOf(veh)
-        if not drv or drv == pedEntity or truthy(ncall("IS_PED_DEAD_OR_DYING", drv, true)) then return nil end
-        return veh, drv
-    end
-    -- Pemeriksaan surat & kelengkapan: sebagian nyata (helm, kecepatan), sebagian acak
-    local function inspectRec(rec)
-        if rec.checked then return end
-        rec.checked = true
-        P.stats.diperiksa = P.stats.diperiksa + 1
-        local found = {}
-        local function add(key)
-            found[#found + 1] = key
-            rec.picked[key] = true
-        end
-        if rec.speed > SPEED_LIMIT_KMH then add("speed") end
-        if rec.bike then
-            if not truthy(ncall("IS_PED_WEARING_HELMET", rec.drv)) then add("helm") end
-            if math.random() < 0.08 then add("knalpot") end
-        else
-            if math.random() < 0.12 then add("sabuk") end
-        end
-        -- Hasil SIM & STNK: acak, dan selalu diumumkan (ada / tidak ada)
-        local r = math.random()
-        local simMsg
-        if r < CHANCE_NO_SIM then
-            add("sim0")
-            simMsg = "~r~[SIM] Pengemudi TIDAK punya SIM."
-        elseif r < CHANCE_NO_SIM + 0.20 then
-            add("sim")
-            simMsg = "~r~[SIM] Pengemudi punya SIM tapi TIDAK dibawa."
-        else
-            simMsg = "~g~[SIM] Pengemudi PUNYA SIM dan bisa menunjukkannya."
-        end
-        local stnkMsg
-        if math.random() < 0.30 then
-            add("stnk")
-            stnkMsg = "~r~[STNK] STNK TIDAK ada / tidak bisa ditunjukkan."
-        else
-            stnkMsg = "~g~[STNK] STNK ADA dan masih berlaku."
-        end
-        if math.random() < 0.06 then add("tnkb") end   -- plat nomor tidak sesuai STNK
-        rec.findings = found
-        notify(simMsg)
-        notify(stnkMsg)
-        -- Temuan lain (helm, sabuk, knalpot, kecepatan)
-        local others = {}
-        for _, v in ipairs(PELANGGARAN) do
-            if rec.picked[v.key] and v.key ~= "sim0" and v.key ~= "sim" and v.key ~= "stnk" then
-                others[#others + 1] = v.label
-            end
-        end
-        if #others > 0 then
-            notify("~y~[Periksa] Temuan lain: " .. table.concat(others, ", "))
-        elseif #found == 0 then
-            notify("~g~[Periksa] Kelengkapan kendaraan juga lengkap.")
-        end
-    end
-    ----------------------------------------------------------------
-    -- JISUNG PATCH: NPC LEBIH HIDUP -- pengemudi bisa ngeyel / kabur, kejar-kejaran,
-    -- dan unit bantuan (backup) yang datang pakai sirene. Dipakai Polantas, PDH, dan PDL.
-    -- (disimpan di P.live, BUKAN local: batas Lua 200 variabel local level atas)
-    ----------------------------------------------------------------
-    P.live = {
-        cfg = {
-            kabur = 0.15, ngeyel = 0.25,     -- peluang sifat pengemudi; sisanya koperatif
-            bikeBonus = 0.10,                -- pengendara motor lebih sering kabur
-            speedBonus = 0.08,               -- ngebut jauh di atas batas -> lebih sering kabur
-            fleeNearDist = 11.0,             -- pemain (jalan kaki) sedekat ini -> pengemudi gugup
-            fleeDelayMin = 1200, fleeDelayMax = 3500,
-            patienceMin = 30000, patienceMax = 50000,   -- ngeyel kelamaan -> bisa kabur
-            ngeyelFleeChance = 0.45,
-            chaseSpeed = 38.0, chaseStyle = 786468,
-            catchDist = 12.0, catchHoldMs = 3500,       -- dipepet sedekat ini selama ini -> menyerah
-            loseDist = 260.0, chaseMaxMs = 150000,      -- terlalu jauh / terlalu lama -> lolos
-            blipMs = 400,
-            sceneBackup = true,                         -- false = tanpa unit bantuan di keributan/tawuran
-            backupCooldownMs = 45000, backupMax = 2,
-            backupBehind = 70.0,                        -- jarak muncul di belakang
-            backupStayMs = 40000, backupLeaveMs = 45000, backupModelTimeout = 6000,
-            backupModels = { "police2", "police", "police3", "sheriff" },
-            backupCop = "s_m_y_cop_01",
-        },
-        lines = {
-            "Pak, saya buru-buru, masa begini aja ditilang?",
-            "Tadi banyak yang lewat juga, kok saya yang disetop?",
-            "Bisa ditegur aja nggak, Pak? Saya lagi ada urusan penting.",
-            "Surat-suratnya ketinggalan di rumah, Pak, sumpah.",
-            "Rambunya kurang jelas, Pak, bukan salah saya.",
-        },
-        chase = nil, backups = {}, nextScan = 0, lastBackupAt = -1000000,
+    ---------------- STATE ----------------
+    local C = {
+        phase = "idle",        -- idle | offer | enroute | loading | scene | wrap
+        nextAt = 0, offerAt = 0, wrapAt = 0, loadAt = 0,
+        call = nil, loc = nil,
+        sus = {},              -- tersangka { ped, veh, st = active|surrender|cuffed|dead|fled|dispersed, ... }
+        ents = {},             -- semua entitas yang dibuat (untuk dibersihkan)
+        linger = {},           -- entitas yang menunggu disembunyikan
+        lingerCheckAt = 0,
+        hashes = {},           -- model yang diminta
+        need = nil,            -- { peds = {name,...}, veh = name|nil }
+        backupUsed = false, backup = nil,
+        aim = { ped = nil, since = 0 },
+        sirenSince = 0,
+        stats = { handled = 0, arrested = 0, dead = 0, escaped = 0 },
+        blipKey = "patrolBlip",
+        beepAt = 0, resultText = nil, lastRoll = nil,
     }
-    function P.live.assign(rec)
-        local c = P.live.cfg
-        local pk = c.kabur
-        if rec.bike then pk = pk + c.bikeBonus end
-        if (rec.speed or 0) > SPEED_LIMIT_KMH * 1.5 then pk = pk + c.speedBonus end
-        local r = math.random()
-        if r < pk then rec.temper = "kabur"
-        elseif r < pk + c.ngeyel then rec.temper = "ngeyel"
-        else rec.temper = "koperatif" end
-        rec.fleeDelay = math.random(c.fleeDelayMin, c.fleeDelayMax)
-        rec.patience  = math.random(c.patienceMin, c.patienceMax)
-        rec.protestAt = now() + 6000 + math.random(0, 4000)
-    end
-    function P.live.startFlee(rec, pedEntity)
-        local L, c = P.live, P.live.cfg
-        if L.chase or rec.fled then return end
-        if not (exists(rec.veh) and exists(rec.drv)) then return end
-        rec.fled, rec.released = true, true
-        ncall("FREEZE_ENTITY_POSITION", rec.veh, false)
-        ncall("SET_VEHICLE_HANDBRAKE", rec.veh, false)
-        ncall("SET_VEHICLE_ENGINE_ON", rec.veh, true, true, false)
-        ncall("SET_VEHICLE_BRAKE_LIGHTS", rec.veh, false)
-        ncall("SET_VEHICLE_INDICATOR_LIGHTS", rec.veh, 1, false)
-        ncall("CLEAR_PED_TASKS", rec.drv)
-        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", rec.drv, true)
-        ncall("SET_DRIVER_ABILITY", rec.drv, 0.9)
-        ncall("SET_DRIVER_AGGRESSIVENESS", rec.drv, 1.0)
-        ncall("TASK_VEHICLE_MISSION_PED_TARGET", rec.drv, rec.veh, pedEntity, 8,
-            c.chaseSpeed, c.chaseStyle, -1.0, 0.0, false)   -- mode 8 = kabur dari pemain
-        ncall("SET_PED_KEEP_TASK", rec.drv, true)
-        local x, y, z = getCoords(rec.veh)
-        L.chase = { rec = rec, veh = rec.veh, drv = rec.drv, startAt = now(), blipAt = 0 }
-        P.stats.kabur = (P.stats.kabur or 0) + 1
-        notify("~r~[Polantas] " .. recLabel(rec) .. " TANCAP GAS KABUR! Kejar atau tunggu unit bantuan.")
-        L.requestBackup("kejar", x, y, z, pedEntity)
-    end
-    function P.live.endChase(caught)
-        local L = P.live
-        local C = L.chase
-        if not C then return end
-        L.chase = nil
-        hideBlip("chaseBlip")
-        if caught then return end
-        -- lolos / hilang: pengemudi tenang lagi & jalan biasa
-        if exists(C.drv) and exists(C.veh) then
-            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", C.drv, false)
-            ncall("CLEAR_PED_TASKS", C.drv)
-            ncall("TASK_VEHICLE_DRIVE_WANDER", C.drv, C.veh, 14.0, 786603)
-            ncall("SET_PED_KEEP_TASK", C.drv, true)
-        end
-    end
-    function P.live.catch()
-        local L = P.live
-        local C = L.chase
-        if not C then return end
-        local rec = C.rec
-        L.endChase(true)
-        if not (exists(rec.veh) and exists(rec.drv)) then return end
-        rec.released, rec.at, rec.brakeAt, rec.checked = false, now(), 0, false
-        rec.temper = "koperatif"
-        rec.picked = rec.picked or {}
-        rec.picked.kabur = true
-        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", rec.drv, true)
-        holdApply(rec)
-        local have = false
-        for _, r in ipairs(P.holds) do if r == rec then have = true end end
-        if not have then P.holds[#P.holds + 1] = rec end
-        P.stats.tertangkap = (P.stats.tertangkap or 0) + 1
-        notify("~g~[Kejar] Pelaku berhasil dihentikan! Dekati pengemudi, tekan [>] buat menilang (pasal kabur sudah dicentang).")
-    end
-    function P.live.chaseStep(t, pedEntity)
-        local L, c = P.live, P.live.cfg
-        local C = L.chase
-        if not C then return end
-        if not exists(C.veh) or not exists(C.drv) or truthy(ncall("IS_PED_DEAD_OR_DYING", C.drv, true)) then
-            L.endChase(false)
-            notify("~y~[Kejar] Pelaku hilang dari pantauan.")
-            return
-        end
-        local cx, cy, cz = getCoords(C.veh)
-        local px, py, pz = getCoords(pedEntity)
-        if not (cx and px) then return end
-        if t >= C.blipAt then
-            C.blipAt = t + c.blipMs
-            ensureBlip("chaseBlip", cx, cy, cz, 225, 1, "Pelaku kabur")
-        end
-        local d = dist3(px, py, pz, cx, cy, cz)
-        if d > c.loseDist or t - C.startAt > c.chaseMaxMs then
-            L.endChase(false)
-            notify("~r~[Kejar] Pelaku LOLOS. Catat platnya dan laporkan ke dispatch.")
-            L.dismissBackups()
-            return
-        end
-        -- siapa yang memepet? pemain (di kendaraan) atau unit bantuan
-        local need, close = nil, false
-        if d <= c.catchDist and truthy(ncall("IS_PED_IN_ANY_VEHICLE", pedEntity, false)) then
-            need, close = c.catchHoldMs, true
-        else
-            for _, b in ipairs(L.backups) do
-                if b.phase == "go" and exists(b.veh) then
-                    local bx, by, bz = getCoords(b.veh)
-                    if bx and dist3(bx, by, bz, cx, cy, cz) <= c.catchDist then
-                        need, close = c.catchHoldMs * 1.6, true
-                    end
-                end
-            end
-        end
-        -- mogok / terjebak lama dan ada yang di dekatnya -> dianggap tertangkap
-        local sp = tonumber(ncall("GET_ENTITY_SPEED", C.veh)) or 0.0
-        if sp < 2.0 and t - C.startAt > 8000 and d <= 60.0 then
-            C.stuckSince = C.stuckSince or t
-            if t - C.stuckSince >= 4500 then L.catch() return end
-        else
-            C.stuckSince = nil
-        end
-        if close then
-            C.closeSince = C.closeSince or t
-            if t - C.closeSince >= need then L.catch() end
-        else
-            C.closeSince = nil
-        end
-    end
-    -- Unit bantuan: dibuat bertahap (model -> mobil -> sopir -> atur -> jalan), tanpa blocking
-    function P.live.requestBackup(mode, x, y, z, pedEntity)
-        local L, c = P.live, P.live.cfg
-        if mode == "scene" and not c.sceneBackup then return false end
-        local t = now()
-        if t - L.lastBackupAt < c.backupCooldownMs or #L.backups >= c.backupMax then return false end
-        local px, py, pz = getCoords(pedEntity)
-        if not px then return false end
-        local hV
-        for _, name in ipairs(c.backupModels) do
-            local h = ncall("GET_HASH_KEY", name)
-            if type(h) == "number" and h ~= 0 and truthy(ncall("IS_MODEL_IN_CDIMAGE", h)) then hV = h break end
-        end
-        local hD = ncall("GET_HASH_KEY", c.backupCop)
-        if not hV or type(hD) ~= "number" or hD == 0 then return false end
-        -- muncul di belakang kendaraan pelaku (searah jalan) / di belakang pemain
-        local ax, ay, az, ah = px, py, pz, ncall("GET_ENTITY_HEADING", pedEntity) or 0.0
-        if mode == "kejar" and L.chase and exists(L.chase.veh) then
-            local vx, vy, vz = getCoords(L.chase.veh)
-            if vx then ax, ay, az = vx, vy, vz end
-            ah = ncall("GET_ENTITY_HEADING", L.chase.veh) or ah
-        end
-        local sx, sy = offsetXY(ax, ay, ah, 0.0, -c.backupBehind)
-        L.lastBackupAt = t
-        L.backups[#L.backups + 1] = {
-            mode = mode, phase = "load", at = t, phaseAt = t,
-            sx = sx, sy = sy, sz = az, sh = ah,
-            tx = x or px, ty = y or py, tz = z or pz, hV = hV, hD = hD,
-        }
-        notify("~b~[Radio] 10-" .. (mode == "kejar" and "80" or "15") .. ": minta bantuan unit terdekat, ETA singkat.")
-        return true
-    end
-    function P.live.dropBackup(b)
-        if b.drv and exists(b.drv) then killEntity(b.drv) end
-        if b.veh and exists(b.veh) then killEntity(b.veh) end
-        b.phase = "gone"
-    end
-    function P.live.dismissBackups()
-        for _, b in ipairs(P.live.backups) do
-            if b.phase == "go" then b.phase, b.stayUntil = "stay", now() + 8000 end
-        end
-    end
-    function P.live.backupStep(b, t, pedEntity)
-        local L, c = P.live, P.live.cfg
-        if b.phase == "load" then
-            ncall("REQUEST_MODEL", b.hV)
-            ncall("REQUEST_MODEL", b.hD)
-            if not (truthy(ncall("HAS_MODEL_LOADED", b.hV)) and truthy(ncall("HAS_MODEL_LOADED", b.hD))) then
-                if t - b.phaseAt > c.backupModelTimeout then b.phase = "gone" end
-                return
-            end
-            local v = ncall("CREATE_VEHICLE", b.hV, b.sx, b.sy, b.sz + 1.0, b.sh, false, false, false)
-            if type(v) ~= "number" or v == 0 then b.phase = "gone" return end
-            b.veh, b.phase = v, "driver"
-        elseif b.phase == "driver" then
-            if not exists(b.veh) then b.phase = "gone" return end
-            ncall("SET_VEHICLE_ON_GROUND_PROPERLY", b.veh)
-            ncall("SET_ENTITY_AS_MISSION_ENTITY", b.veh, true, true)
-            local d = ncall("CREATE_PED_INSIDE_VEHICLE", b.veh, 6, b.hD, -1, false, false)
-            if type(d) ~= "number" or d == 0 then L.dropBackup(b) return end
-            b.drv, b.phase = d, "cfg"
-        elseif b.phase == "cfg" then
-            if not (exists(b.veh) and exists(b.drv)) then L.dropBackup(b) return end
-            ncall("SET_ENTITY_AS_MISSION_ENTITY", b.drv, true, true)
-            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", b.drv, true)
-            ncall("SET_DRIVER_ABILITY", b.drv, 1.0)
-            ncall("SET_DRIVER_AGGRESSIVENESS", b.drv, 1.0)
-            ncall("SET_VEHICLE_ENGINE_ON", b.veh, true, true, false)
-            ncall("SET_VEHICLE_SIREN", b.veh, true)
-            ncall("SET_MODEL_AS_NO_LONGER_NEEDED", b.hV)
-            ncall("SET_MODEL_AS_NO_LONGER_NEEDED", b.hD)
-            b.phase, b.goAt, b.taskAt = "go", t, 0
-            notify("~b~[Radio] Unit bantuan sudah berangkat.")
-        elseif b.phase == "go" then
-            if not (exists(b.veh) and exists(b.drv)) then L.dropBackup(b) return end
-            if b.mode == "kejar" then
-                local C = L.chase
-                if C and exists(C.drv) then
-                    if t >= b.taskAt then
-                        b.taskAt = t + 4000
-                        ncall("TASK_VEHICLE_MISSION_PED_TARGET", b.drv, b.veh, C.drv, 6,
-                            45.0, c.chaseStyle, 0.0, 0.0, false)   -- mode 6 = kejar / pepet
-                    end
-                else
-                    b.phase, b.stayUntil = "stay", t + c.backupStayMs
-                    ncall("BRING_VEHICLE_TO_HALT", b.veh, 6.0, 10, false)
-                end
-            else
-                if t >= b.taskAt then
-                    b.taskAt = t + 5000
-                    ncall("TASK_VEHICLE_DRIVE_TO_COORD_LONGRANGE", b.drv, b.veh, b.tx, b.ty, b.tz,
-                        24.0, 786603, 14.0)
-                end
-                local vx, vy, vz = getCoords(b.veh)
-                if vx and dist3(vx, vy, vz, b.tx, b.ty, b.tz) <= 22.0 then
-                    b.phase, b.stayUntil = "stay", t + c.backupStayMs
-                    ncall("BRING_VEHICLE_TO_HALT", b.veh, 6.0, 10, false)
-                    notify("~b~[Radio] Unit bantuan tiba di lokasi.")
-                end
-            end
-        elseif b.phase == "stay" then
-            if not (exists(b.veh) and exists(b.drv)) then L.dropBackup(b) return end
-            if t >= (b.stayUntil or 0) then
-                ncall("SET_VEHICLE_SIREN", b.veh, false)
-                ncall("CLEAR_PED_TASKS", b.drv)
-                ncall("TASK_VEHICLE_DRIVE_WANDER", b.drv, b.veh, 14.0, 786603)
-                ncall("SET_PED_KEEP_TASK", b.drv, true)
-                b.phase, b.leaveAt = "leave", t
-            end
-        elseif b.phase == "leave" then
-            local vx, vy, vz = getCoords(b.veh)
-            local px, py, pz = getCoords(pedEntity)
-            if not exists(b.veh) or (vx and px and dist3(vx, vy, vz, px, py, pz) > 160.0)
-                or t - (b.leaveAt or t) > c.backupLeaveMs then
-                L.dropBackup(b)
-            end
-        end
-    end
-    function P.live.scanHolds(t, pedEntity)
-        local L, c = P.live, P.live.cfg
-        local onFoot = not truthy(ncall("IS_PED_IN_ANY_VEHICLE", pedEntity, false))
-        local px, py, pz = getCoords(pedEntity)
-        for _, rec in ipairs(P.holds) do
-            if not rec.temper then L.assign(rec) end
-            if not rec.released and not rec.fled and exists(rec.veh) and exists(rec.drv) then
-                local vx, vy, vz = getCoords(rec.veh)
-                local near = px and vx and onFoot and dist3(px, py, pz, vx, vy, vz) <= c.fleeNearDist
-                if rec.temper == "kabur" then
-                    if near then
-                        rec.nearSince = rec.nearSince or t
-                        if t - rec.nearSince >= rec.fleeDelay then L.startFlee(rec, pedEntity) end
-                    else
-                        rec.nearSince = nil
-                    end
-                elseif rec.temper == "ngeyel" and not P.task then
-                    if t >= (rec.protestAt or 0) and (rec.protests or 0) < 3 then
-                        rec.protests = (rec.protests or 0) + 1
-                        rec.protestAt = t + 9000 + math.random(0, 6000)
-                        if near or P.hold == rec then
-                            notify("~o~[" .. recLabel(rec) .. "] \"" .. L.lines[math.random(#L.lines)] .. "\"")
-                        end
-                    end
-                    if t - rec.at >= rec.patience and not rec.patienceDone then
-                        rec.patienceDone = true
-                        if math.random() < c.ngeyelFleeChance then
-                            L.startFlee(rec, pedEntity)
-                        else
-                            notify("~y~[" .. recLabel(rec) .. "] Pengemudi mulai emosi, selesaikan cepat.")
-                        end
-                    end
-                end
-            end
-        end
-    end
-    function P.live.tick(pedEntity, polantas)
-        local L = P.live
-        local t = now()
-        if L.chase then L.chaseStep(t, pedEntity) end
-        for i = #L.backups, 1, -1 do
-            local b = L.backups[i]
-            if b.phase == "gone" then
-                table.remove(L.backups, i)
-            else
-                L.backupStep(b, t, pedEntity)
-            end
-        end
-        if polantas and t >= L.nextScan then
-            L.nextScan = t + 300
-            L.scanHolds(t, pedEntity)
-        end
-    end
-    function P.live.reset()
-        local L = P.live
-        if L.chase then L.endChase(false) end
-        for _, b in ipairs(L.backups) do
-            if b.phase ~= "gone" then L.dropBackup(b) end
-        end
-        L.backups = {}
-        hideBlip("chaseBlip")
-    end
+
+
     ----------------------------------------------------------------
-    -- MOBIL SITAAN (SLIP MERAH): pengemudi turun & pergi, mobil ditinggal,
-    -- tekan PANAH KANAN di dekat mobil buat memanggil derek.
-    ----------------------------------------------------------------
-    -- Hilangkan mobil sitaan langsung (cadangan kalau derek gagal dibuat)
-    local function towSeized(sz)
-        if exists(sz.veh) then
-            ncall("FREEZE_ENTITY_POSITION", sz.veh, false)
-            killEntity(sz.veh)
-        end
-    end
-    local function cleanupTow(sz)
-        P.trace("derek: cleanup")
-        -- urutan: sopir dulu, lalu mobil derek, lalu mobil yang diangkut (detach ditangani P.quiesce)
-        if sz.tdrv and exists(sz.tdrv) then killEntity(sz.tdrv) end
-        if sz.truck and exists(sz.truck) then killEntity(sz.truck) end
-        if exists(sz.veh) then killEntity(sz.veh) end
-    end
-    local function seizeRec(rec)
-        if rec.released then return end
-        rec.released = true   -- keluar dari daftar tahanan; mobil TIDAK dijalankan lagi
-        local veh, drv = rec.veh, rec.drv
-        if exists(veh) then
-            ncall("SET_VEHICLE_HANDBRAKE", veh, true)
-            ncall("SET_VEHICLE_ENGINE_ON", veh, false, true, true)
-            ncall("SET_VEHICLE_BRAKE_LIGHTS", veh, false)
-            ncall("SET_VEHICLE_INDICATOR_LIGHTS", veh, 0, true)   -- hazard
-            ncall("SET_VEHICLE_INDICATOR_LIGHTS", veh, 1, true)
-        end
-        if drv and exists(drv) and exists(veh) then
-            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", drv, false)
-            ncall("CLEAR_PED_TASKS", drv)
-            ncall("TASK_LEAVE_VEHICLE", drv, veh, 0)
-        end
-        -- kalau terlalu banyak mobil sitaan, yang tertua diderek otomatis
-        if #P.seized >= MAX_SEIZED then
-            towSeized(table.remove(P.seized, 1))
-        end
-        P.seized[#P.seized + 1] = { veh = veh, drv = drv, at = now(), fled = false, forced = false, phase = nil }
-    end
-    local function startTow(sz)
-        if sz.phase then return end
-        sz.phase   = "load"
-        sz.phaseAt = now()
-        sz.hT = ncall("GET_HASH_KEY", "flatbed")
-        sz.hD = ncall("GET_HASH_KEY", "s_m_y_construct_01")
-    end
-    local function towNotify(sz, msg)
-        if not sz.quiet then notify(msg) end
-    end
-    local function towFallback(sz, reason)
-        if reason then notify("~y~[Derek] " .. reason) end
-        cleanupTow(sz)
-        sz.done = true
-        towNotify(sz, "~g~[Derek] " .. (sz.what or "Mobil sitaan") .. " sudah diangkut.")
-    end
-    -- Kendaraan darurat (ambulans / derek): sirene + klakson, tidak berhenti di lampu merah,
-    -- dan kalau macet tugas nyetir diulang supaya cepat jalan lagi. Dipanggil tiap tick fase "approach".
-    function P.emergencyKeepMoving(drv, veh, rec, t, redrive)
-        if not (drv and veh) then return end
-        local spd = ncall("GET_ENTITY_SPEED", veh) or 0.0
-        if type(spd) ~= "number" then spd = 0.0 end
-        if spd < P.cfg.emgStuckSpeed then
-            rec.stuckAt = rec.stuckAt or t
-            if t - rec.stuckAt >= P.cfg.emgStuckMs then
-                ncall("START_VEHICLE_HORN", veh, 1500, ncall("GET_HASH_KEY", "HELDDOWN"), false)
-                ncall("SET_VEHICLE_ENGINE_ON", veh, true, true, false)
-                redrive()
-                rec.stuckAt = nil
-            end
-        else
-            rec.stuckAt = nil
-        end
-    end
-    local function driveTruckToCar(sz)
-        local cx, cy, cz = getCoords(sz.veh)
-        if not cx then return end
-        ncall("TASK_VEHICLE_DRIVE_TO_COORD_LONGRANGE", sz.tdrv, sz.truck, cx, cy, cz, P.cfg.towSpeed, TOW_DRIVE_MODE, 6.0)
-        sz.taskAt = now()
-    end
-    -- Satu langkah proses derek (non-blocking): load model -> spawn -> datang -> angkut -> pergi
-    local function towStep(sz, t)
-        local ph = sz.phase
-        if ph == "load" then
-            -- jeda antar derek (kalau memanggil lebih dari satu) supaya tidak spawn bersamaan
-            if sz.startAt and t < sz.startAt then
-                sz.phaseAt = t
-                return
-            end
-            -- Spawn dibagi beberapa frame: (1) mobil, (2) sopir, (3) pengaturan, (4) mulai jalan.
-            if not sz.sub then
-                if type(sz.hT) ~= "number" or sz.hT == 0 or type(sz.hD) ~= "number" or sz.hD == 0 then
-                    towFallback(sz, "Model derek tidak ditemukan.")
-                    return
-                end
-                ncall("REQUEST_MODEL", sz.hT)
-                ncall("REQUEST_MODEL", sz.hD)
-                if not (truthy(ncall("HAS_MODEL_LOADED", sz.hT)) and truthy(ncall("HAS_MODEL_LOADED", sz.hD))) then
-                    if t - sz.phaseAt > 6000 then
-                        towFallback(sz, "Model derek gagal dimuat.")
-                    end
-                    return
-                end
-                -- Derek muncul di belakang mobil sitaan, searah jalan (TANPA native road node,
-                -- karena native itu memakai pointer dan rawan crash di Velora).
-                local cx, cy, cz = getCoords(sz.veh)
-                if not cx then towFallback(sz) return end
-                local ch = ncall("GET_ENTITY_HEADING", sz.veh) or 0.0
-                local nx, ny = offsetXY(cx, cy, ch, 0.0, -(45.0 + (sz.spawnExtra or 0.0)))
-                P.trace("derek: buat mobil")
-                local truck = ncall("CREATE_VEHICLE", sz.hT, nx, ny, cz + 1.0, ch, false, false, false)
-                if type(truck) ~= "number" or truck == 0 then towFallback(sz, "Gagal membuat mobil derek.") return end
-                sz.truck = truck
-                sz.sub = 1
-                return
-            end
-            if not exists(sz.truck) then towFallback(sz, "Mobil derek hilang.") return end
-            if sz.sub == 1 then
-                P.trace("derek: buat sopir")
-                ncall("SET_VEHICLE_ON_GROUND_PROPERLY", sz.truck)
-                ncall("SET_ENTITY_AS_MISSION_ENTITY", sz.truck, true, true)
-                local drv = ncall("CREATE_PED_INSIDE_VEHICLE", sz.truck, 4, sz.hD, -1, false, false)
-                if type(drv) ~= "number" or drv == 0 then towFallback(sz, "Gagal membuat sopir derek.") return end
-                sz.tdrv = drv
-                sz.sub = 2
-                return
-            end
-            if not exists(sz.tdrv) then towFallback(sz, "Sopir derek hilang.") return end
-            if sz.sub == 2 then
-                P.trace("derek: atur sopir & mobil")
-                ncall("SET_ENTITY_AS_MISSION_ENTITY", sz.tdrv, true, true)
-                ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", sz.tdrv, true)
-                ncall("SET_DRIVER_ABILITY", sz.tdrv, 1.0)
-                ncall("SET_DRIVER_AGGRESSIVENESS", sz.tdrv, 1.0)
-                ncall("SET_VEHICLE_ENGINE_ON", sz.truck, true, true, false)
-                ncall("SET_VEHICLE_INDICATOR_LIGHTS", sz.truck, 0, true)   -- hazard
-                ncall("SET_VEHICLE_INDICATOR_LIGHTS", sz.truck, 1, true)
-                ncall("SET_VEHICLE_SIREN", sz.truck, true)                 -- lampu rotator, lalu lintas memberi jalan
-                ncall("SET_MODEL_AS_NO_LONGER_NEEDED", sz.hT)
-                ncall("SET_MODEL_AS_NO_LONGER_NEEDED", sz.hD)
-                sz.sub = 3
-                return
-            end
-            P.trace("derek: mulai jalan")
-            driveTruckToCar(sz)
-            sz.phase, sz.phaseAt = "approach", t
-            towNotify(sz, "~b~[Derek] Mobil derek sedang menuju lokasi.")
-            return
-        end
-        -- setelah spawn: pastikan entitas masih ada
-        if not (exists(sz.truck) and exists(sz.tdrv)) then
-            towFallback(sz, "Mobil derek hilang.")
-            return
-        end
-        if ph == "approach" then
-            if t - (sz.taskAt or 0) > P.cfg.emgRetaskMs then driveTruckToCar(sz) end   -- AI kadang berhenti, kasih tugas lagi
-            P.emergencyKeepMoving(sz.tdrv, sz.truck, sz, t, function() driveTruckToCar(sz) end)
-            local d = distToEntity(sz.truck, sz.veh)
-            if d <= 12.0 or t - sz.phaseAt > 60000 then
-                ncall("TASK_VEHICLE_TEMP_ACTION", sz.tdrv, sz.truck, 27, 6000)
-                ncall("SET_VEHICLE_HANDBRAKE", sz.truck, true)
-                sz.phase, sz.phaseAt = "loading", t
-                towNotify(sz, "~b~[Derek] Derek tiba, menaikkan mobil...")
-            end
-            return
-        end
-        if ph == "loading" then
-            if t - sz.phaseAt < 3000 then return end
-            ncall("FREEZE_ENTITY_POSITION", sz.veh, false)
-            ncall("SET_VEHICLE_ENGINE_ON", sz.veh, false, true, true)
-            ncall("SET_VEHICLE_INDICATOR_LIGHTS", sz.veh, 0, false)
-            ncall("SET_VEHICLE_INDICATOR_LIGHTS", sz.veh, 1, false)
-            -- penghuni dikeluarkan dulu (kendaraan berpenumpang jangan di-attach ke derek)
-            local occ = driverOf(sz.veh)
-            if occ then ncall("CLEAR_PED_TASKS_IMMEDIATELY", occ) end
-            local bone = ncall("GET_ENTITY_BONE_INDEX_BY_NAME", sz.truck, "bodyshell")
-            if type(bone) ~= "number" or bone < 0 then bone = 0 end
-            -- naikkan mobil ke bak derek (flatbed)
-            ncall("ATTACH_ENTITY_TO_ENTITY", sz.veh, sz.truck, bone, 0.0, -2.0, 1.0, 0.0, 0.0, 0.0,
-                false, false, false, false, 2, true)
-            ncall("SET_VEHICLE_HANDBRAKE", sz.truck, false)
-            ncall("TASK_VEHICLE_DRIVE_WANDER", sz.tdrv, sz.truck, P.cfg.towSpeed, TOW_DRIVE_MODE)
-            ncall("SET_PED_KEEP_TASK", sz.tdrv, true)
-            sz.phase, sz.phaseAt = "leaving", t
-            towNotify(sz, "~g~[Derek] Mobil sudah dinaikkan, derek berangkat.")
-            return
-        end
-        if ph == "leaving" then
-            -- dihilangkan kalau sudah jauh dari pemain (bukan karena terlihat/tidak,
-            -- karena derek sering terhalang pengendara lain)
-            local elapsed = t - sz.phaseAt
-            local me = ped()
-            local far = me and distToEntity(me, sz.truck) > 120.0
-            if (elapsed > 3000 and far) or elapsed > 120000 then
-                cleanupTow(sz)
-                sz.done = true
-            end
-        end
-    end
-    local function seizedTick()
-        if #P.seized == 0 then return end
-        local t = now()
-        if t < P.seizeCheckAt then return end
-        P.seizeCheckAt = t + 500
-        for i = #P.seized, 1, -1 do
-            local sz = P.seized[i]
-            if not exists(sz.veh) then
-                if sz.truck and exists(sz.truck) then killEntity(sz.truck) end
-                if sz.tdrv and exists(sz.tdrv) then killEntity(sz.tdrv) end
-                table.remove(P.seized, i)
-            else
-                if not sz.fled then
-                    if not (sz.drv and exists(sz.drv)) or truthy(ncall("IS_PED_DEAD_OR_DYING", sz.drv, true)) then
-                        sz.fled = true
-                    elseif not truthy(ncall("IS_PED_IN_VEHICLE", sz.drv, sz.veh, false)) then
-                        -- sudah turun: pengemudi berjalan pergi, mobil ditinggal
-                        ncall("TASK_WANDER_STANDARD", sz.drv, 10.0, 10)
-                        ncall("SET_PED_KEEP_TASK", sz.drv, true)
-                        sz.fled = true
-                    elseif not sz.forced and t - sz.at > 6000 then
-                        ncall("TASK_LEAVE_VEHICLE", sz.drv, sz.veh, 16)   -- keluarkan paksa
-                        sz.forced = true
-                    end
-                end
-                if sz.phase then towStep(sz, t) end
-                if sz.done then table.remove(P.seized, i) end
-            end
-        end
-    end
-    local function findNearSeized(pedEntity)
-        if #P.seized == 0 then return nil end
-        if truthy(ncall("IS_PED_IN_ANY_VEHICLE", pedEntity, false)) then return nil end
-        for _, sz in ipairs(P.seized) do
-            if sz.phase ~= "leaving" and exists(sz.veh) and distToEntity(pedEntity, sz.veh) <= 5.0 then
-                return sz
-            end
-        end
-        return nil
-    end
-    local function pickedTotal(rec)
-        local total, n = 0, 0
-        for _, v in ipairs(PELANGGARAN) do
-            if rec.picked[v.key] then
-                total = total + v.denda
-                n = n + 1
-            end
-        end
-        return total, n
-    end
-    local function issueSlip(rec, kind)
-        local total, n = pickedTotal(rec)
-        if n == 0 then
-            notify("~r~[Tilang] Belum ada pelanggaran yang dipilih.")
-            return
-        end
-        P.stats.tilang = P.stats.tilang + 1
-        P.stats.denda  = P.stats.denda + total
-        if kind == "biru" then
-            notify("~b~[Tilang] Slip BIRU " .. recLabel(rec) .. " | " .. n .. " pelanggaran | "
-                .. fmtRp(total) .. " | pelanggar bayar denda lewat bank, tanpa sidang.")
-        else
-            notify("~r~[Tilang] Slip MERAH " .. recLabel(rec) .. " | " .. n .. " pelanggaran | maks. "
-                .. fmtRp(total) .. " | pelanggar wajib hadir sidang di pengadilan.")
-            notify("~r~[Tilang] Kendaraan DISITA. Dekati mobil dan tekan [>] untuk memanggil derek.")
-        end
-        if kind == "merah" then
-            seizeRec(rec)
-        else
-            releaseRec(rec)
-        end
-        P.hold = nil
-        gotoScreen("main")
-    end
-    ----------------------------------------------------------------
-    -- RAZIA
-    ----------------------------------------------------------------
-    local function queueCount()
-        local n = 0
-        for _, rec in ipairs(P.holds) do
-            if rec.razia and not rec.released then n = n + 1 end
-        end
-        return n
-    end
-    local function startRazia(pedEntity)
-        if P.razia then return end
-        local px, py, pz = getCoords(pedEntity)
-        if not px then return end
-        local h = ncall("GET_ENTITY_HEADING", pedEntity) or 0.0
-        P.razia = { x = px, y = py, z = pz, scanAt = now() + 1500 }
-        P.seen  = {}
-        -- barisan cone 9 m di depan pemain
-        for _, ox in ipairs({ -4.0, -2.0, 0.0, 2.0, 4.0 }) do
-            local cx, cy = offsetXY(px, py, h, ox, 9.0)
-            queueProp("razia", cx, cy, pz - 1.0)
-        end
-        ensureBlip("raziaBlip", px, py, pz, DUTY_BLIP_SPRITE, 5, "Pos Razia")
-        notify("~y~[Razia] Pos razia dipasang. Kendaraan di atas "
-            .. SPEED_LIMIT_KMH .. " km/j akan dijaring (maks. "
-            .. RAZIA_MAX_QUEUE .. "). Buka F6 > Kendaraan Terjaring.")
-    end
-    local function stopRazia()
-        for _, rec in ipairs(P.holds) do
-            if rec.razia then releaseRec(rec) end
-        end
-        P.razia = nil
-        P.seen  = {}
-        clearProps("razia")
-        hideBlip("raziaBlip")
-        notify("~y~[Razia] Pos razia dibubarkan.")
-    end
-    local function raziaTick(pedEntity)
-        local R = P.razia
-        if not R then return end
-        local t = now()
-        if t < R.scanAt then return end
-        R.scanAt = t + 800
-        if queueCount() >= RAZIA_MAX_QUEUE or #P.holds >= MAX_HOLDS then return end
-        -- Cari kendaraan di sekitar pos (beberapa titik, supaya kendaraan lambat
-        -- yang paling dekat tidak menghalangi kendaraan ngebut di belakangnya).
-        local ownVeh = ncall("GET_VEHICLE_PED_IS_IN", pedEntity, false)
-        local probes = {
-            { 0.0, 0.0 }, { 15.0, 0.0 }, { -15.0, 0.0 }, { 0.0, 15.0 }, { 0.0, -15.0 },
-        }
-        local veh, drv
-        for _, pr in ipairs(probes) do
-            local c = ncall("GET_CLOSEST_VEHICLE", R.x + pr[1], R.y + pr[2], R.z, RAZIA_CATCH_DIST / 2 + 5.0, 0, 70)
-            if type(c) == "number" and c ~= 0 and c ~= ownVeh and not P.seen[c]
-                and isTrafficClass(ncall("GET_VEHICLE_CLASS", c)) then
-                -- HANYA kendaraan yang melaju di atas batas kecepatan yang dijaring
-                local sp = ncall("GET_ENTITY_SPEED", c)
-                local d  = driverOf(c)
-                if type(sp) == "number" and sp * 3.6 > SPEED_LIMIT_KMH
-                    and d and not truthy(ncall("IS_PED_DEAD_OR_DYING", d, true)) then
-                    local cx, cy, cz = getCoords(c)
-                    if cx and dist3(cx, cy, cz, R.x, R.y, R.z) <= RAZIA_CATCH_DIST then
-                        veh, drv = c, d
-                        break
-                    end
-                end
-            end
-        end
-        if not veh then return end
-        P.seen[veh] = true
-        local rec = newRec(veh, drv, true)
-        holdApply(rec)
-        P.holds[#P.holds + 1] = rec
-        notify("~y~[Razia] Kendaraan terjaring: " .. recLabel(rec))
-    end
-    ----------------------------------------------------------------
-    -- LAKA LANTAS (tindak lanjut kecelakaan)
-    ----------------------------------------------------------------
-    local function getRoadNode(x, y, z)
-        if not P.cfg.useRoadNode then return nil end   -- native pointer: dimatikan (lihat P.cfg.useRoadNode)
-        local a, b, c, d, e = ncall("GET_CLOSEST_VEHICLE_NODE_WITH_HEADING", x, y, z, 1, 3.0, 0)
-        if a == nil or not truthy(a) then return nil end
-        if type(b) == "table" then
-            local nx, ny, nz = unvec(b)
-            if nx then return nx, ny, nz, (type(c) == "number") and c or 0.0 end
-        elseif type(b) == "number" and type(c) == "number" and type(d) == "number" then
-            return b, c, d, (type(e) == "number") and e or 0.0
-        end
-        return nil
-    end
-    local function cleanupAmb(L)
-        local A = L.amb
-        if not A then return end
-        if L.victim and exists(L.victim) then killEntity(L.victim) end
-        if A.veh and exists(A.veh) then killEntity(A.veh) end
-        if A.drv and exists(A.drv) then killEntity(A.drv) end
-    end
-    local function startAmbulance(L)
-        if L.amb then return end
-        L.amb = {
-            phase = "load", phaseAt = now(),
-            hV = ncall("GET_HASH_KEY", "ambulance"),
-            hD = ncall("GET_HASH_KEY", "s_m_m_paramedic_01"),
-        }
-    end
-    local function ambFallback(L, reason)
-        if reason then notify("~y~[Laka] " .. reason) end
-        cleanupAmb(L)
-        if L.amb then L.amb.done = true end
-        L.done.ambulance = true
-        notify("~g~[Laka] Ambulans membawa korban ke rumah sakit.")
-    end
-    local function ambTarget(L)
-        if L.victim and exists(L.victim) then
-            local vx, vy, vz = getCoords(L.victim)
-            if vx then return vx, vy, vz end
-        end
-        return L.x, L.y, L.z
-    end
-    local function ambDrive(L)
-        local A = L.amb
-        local tx, ty, tz = ambTarget(L)
-        ncall("TASK_VEHICLE_DRIVE_TO_COORD_LONGRANGE", A.drv, A.veh, tx, ty, tz, AMB_SPEED, AMB_DRIVE_MODE, 8.0)
-        A.taskAt = now()
-    end
-    local function ambStep(L, t)
-        local A = L.amb
-        if not A or A.done then return end
-        if A.phase == "load" then
-            -- Spawn dibagi beberapa frame: (1) ambulans, (2) sopir, (3) pengaturan, (4) mulai jalan.
-            if not A.sub then
-                if type(A.hV) ~= "number" or A.hV == 0 or type(A.hD) ~= "number" or A.hD == 0 then
-                    ambFallback(L, "Model ambulans tidak ditemukan.")
-                    return
-                end
-                ncall("REQUEST_MODEL", A.hV)
-                ncall("REQUEST_MODEL", A.hD)
-                if not (truthy(ncall("HAS_MODEL_LOADED", A.hV)) and truthy(ncall("HAS_MODEL_LOADED", A.hD))) then
-                    if t - A.phaseAt > LAKA_MODEL_TIMEOUT then ambFallback(L, "Model ambulans gagal dimuat.") end
-                    return
-                end
-                -- muncul di depan TKP, menghadap ke arah TKP (tanpa native road node)
-                local sx, sy = offsetXY(L.x, L.y, L.h, 0.0, 45.0)
-                P.trace("ambulans: buat mobil")
-                local veh = ncall("CREATE_VEHICLE", A.hV, sx, sy, L.z + 1.0, (L.h + 180.0) % 360.0, false, false, false)
-                if type(veh) ~= "number" or veh == 0 then ambFallback(L, "Gagal membuat ambulans.") return end
-                A.veh = veh
-                A.sub = 1
-                return
-            end
-            if not exists(A.veh) then ambFallback(L, "Ambulans hilang.") return end
-            if A.sub == 1 then
-                P.trace("ambulans: buat sopir")
-                ncall("SET_VEHICLE_ON_GROUND_PROPERLY", A.veh)
-                ncall("SET_ENTITY_AS_MISSION_ENTITY", A.veh, true, true)
-                local drv = ncall("CREATE_PED_INSIDE_VEHICLE", A.veh, 4, A.hD, -1, false, false)
-                if type(drv) ~= "number" or drv == 0 then ambFallback(L, "Gagal membuat sopir ambulans.") return end
-                A.drv = drv
-                A.sub = 2
-                return
-            end
-            if not exists(A.drv) then ambFallback(L, "Sopir ambulans hilang.") return end
-            if A.sub == 2 then
-                P.trace("ambulans: atur sopir & mobil")
-                ncall("SET_ENTITY_AS_MISSION_ENTITY", A.drv, true, true)
-                ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", A.drv, true)
-                ncall("SET_VEHICLE_ENGINE_ON", A.veh, true, true, false)
-                ncall("SET_VEHICLE_SIREN", A.veh, true)
-                ncall("SET_DRIVER_ABILITY", A.drv, 1.0)
-                ncall("SET_DRIVER_AGGRESSIVENESS", A.drv, 1.0)
-                ncall("SET_MODEL_AS_NO_LONGER_NEEDED", A.hV)
-                ncall("SET_MODEL_AS_NO_LONGER_NEEDED", A.hD)
-                A.sub = 3
-                return
-            end
-            P.trace("ambulans: mulai jalan")
-            ambDrive(L)
-            A.phase, A.phaseAt = "approach", t
-            notify("~b~[Laka] Ambulans sedang menuju TKP.")
-            return
-        end
-        if not (exists(A.veh) and exists(A.drv)) then
-            ambFallback(L, "Ambulans hilang.")
-            return
-        end
-        if A.phase == "approach" then
-            if t - (A.taskAt or 0) > P.cfg.emgRetaskMs then ambDrive(L) end
-            P.emergencyKeepMoving(A.drv, A.veh, A, t, function() ambDrive(L) end)
-            local tx, ty, tz = ambTarget(L)
-            local ax, ay, az = getCoords(A.veh)
-            local d = ax and dist3(ax, ay, az, tx, ty, tz) or 9999.0
-            if d <= 15.0 or t - A.phaseAt > 60000 then
-                ncall("TASK_VEHICLE_TEMP_ACTION", A.drv, A.veh, 27, 8000)
-                ncall("SET_VEHICLE_HANDBRAKE", A.veh, true)
-                ncall("SET_VEHICLE_DOOR_OPEN", A.veh, 2, false, false)   -- pintu belakang
-                ncall("SET_VEHICLE_DOOR_OPEN", A.veh, 3, false, false)
-                A.phase, A.phaseAt = "loading", t
-                local what = (L.bState == "meninggal") and "Jenazah korban" or "Korban"
-                notify("~b~[Laka] Ambulans tiba. " .. what .. " diangkat ke dalam ambulans...")
-            end
-            return
-        end
-        if A.phase == "loading" then
-            if t - A.phaseAt < 4000 then return end
-            -- Korban pingsan (ragdoll) / meninggal langsung disembunyikan saja: memasukkan ped yang
-            -- sedang ragdoll/mati ke kursi (SET_PED_INTO_VEHICLE) rawan crash & kursi bisa penuh.
-            if L.victim and exists(L.victim) then
-                P.trace("ambulans: angkat korban")
-                killEntity(L.victim)
-            end
-            L.victimLoaded = true
-            ncall("SET_VEHICLE_DOOR_SHUT", A.veh, 2, false)
-            ncall("SET_VEHICLE_DOOR_SHUT", A.veh, 3, false)
-            ncall("SET_VEHICLE_HANDBRAKE", A.veh, false)
-            ncall("TASK_VEHICLE_DRIVE_WANDER", A.drv, A.veh, AMB_SPEED, AMB_DRIVE_MODE)
-            ncall("SET_PED_KEEP_TASK", A.drv, true)
-            L.done.ambulance = true
-            A.phase, A.phaseAt = "leaving", t
-            notify("~g~[Laka] Ambulans membawa korban ke rumah sakit.")
-            return
-        end
-        if A.phase == "leaving" then
-            -- dihilangkan kalau sudah jauh dari pemain (bukan karena terlihat/tidak,
-            -- karena ambulans sering terhalang pengendara lain)
-            local elapsed = t - A.phaseAt
-            local me = ped()
-            local far = me and distToEntity(me, A.veh) > 120.0
-            if (elapsed > 3000 and far) or elapsed > 120000 then
-                cleanupAmb(L)
-                A.done = true
-            end
-        end
-    end
-    local function startLakaTow(L)
-        if L.tow then return end
-        L.tow = { jobs = {} }
-        local idx = 0
-        for _, v in ipairs(L.veh) do
-            if exists(v) then
-                local job = { veh = v, what = "Kendaraan kecelakaan", quiet = true }
-                startTow(job)
-                -- derek ke-2 dst. muncul belakangan & lebih jauh (tidak numpuk di titik yang sama)
-                job.startAt    = now() + idx * P.cfg.towStagger
-                job.spawnExtra = idx * 14.0
-                idx = idx + 1
-                L.tow.jobs[#L.tow.jobs + 1] = job
-            end
-        end
-        if #L.tow.jobs == 0 then L.done.derek = true end
-    end
-    -- LALU LINTAS DI SEKITAR TKP: kendaraan dalam radius P.cfg.lakaHoldRadius direm lalu dikunci
-    -- diam selama penanganan (supaya tidak menabrak cone / kendaraan TKP). Baru boleh jalan lagi
-    -- setelah penanganan selesai / dibatalkan (P.lakaTrafficRelease dipanggil dari cleanupLaka).
-    -- (disimpan di P, BUKAN local: batas 200 variabel local level atas sudah penuh)
-    P.lakaHeld = {}
-    P.LAKA_HOLD_PROBES = (function()
-        local pts = { { 0.0, 0.0 } }
-        for _, ring in ipairs({ { 25.0, 6 }, { 50.0, 12 }, { 75.0, 18 } }) do
-            for i = 0, ring[2] - 1 do
-                local a = (i / ring[2]) * 2 * math.pi
-                pts[#pts + 1] = { math.cos(a) * ring[1], math.sin(a) * ring[1] }
-            end
-        end
-        return pts
-    end)()
-    function P.lakaHoldExcluded(L, veh, own)
-        if veh == own then return true end
-        for _, v in ipairs(L.veh or {}) do if v == veh then return true end end
-        if L.amb and L.amb.veh == veh then return true end
-        if L.tow then
-            for _, j in ipairs(L.tow.jobs) do
-                if j.truck == veh or j.veh == veh then return true end
-            end
-        end
-        for _, r in ipairs(P.holds) do if r.veh == veh then return true end end
-        for _, sz in ipairs(P.seized) do
-            if sz.veh == veh or sz.truck == veh then return true end
-        end
-        for _, h in ipairs(P.lakaHeld) do if h.veh == veh then return true end end
-        return false
-    end
-    function P.lakaTrafficTick(L, t, pedEntity)
-        local held = P.lakaHeld
-        -- kendaraan yang sudah ditahan: kunci posisi begitu berhenti (atau kalau terlalu lama mengerem)
-        for i = #held, 1, -1 do
-            local h = held[i]
-            if not exists(h.veh) then
-                table.remove(held, i)
-            elseif not h.frozen then
-                local spd = ncall("GET_ENTITY_SPEED", h.veh)
-                if type(spd) ~= "number" then spd = 0.0 end
-                if spd < 0.8 or t - h.at > P.cfg.lakaHoldFreezeMs then
-                    ncall("SET_VEHICLE_HANDBRAKE", h.veh, true)
-                    ncall("FREEZE_ENTITY_POSITION", h.veh, true)
-                    h.frozen = true
-                end
-            end
-        end
-        if #held >= P.cfg.lakaHoldMax then return end
-        -- cari kendaraan baru di sekitar TKP (GET_CLOSEST_VEHICLE hanya balikin 1, jadi banyak titik)
-        local own = ncall("GET_VEHICLE_PED_IS_IN", pedEntity, false)
-        for _, pr in ipairs(P.LAKA_HOLD_PROBES) do
-            local c = ncall("GET_CLOSEST_VEHICLE", L.x + pr[1], L.y + pr[2], L.z, 20.0, 0, 70)
-            if type(c) == "number" and c ~= 0 and not P.lakaHoldExcluded(L, c, own)
-                and isTrafficClass(ncall("GET_VEHICLE_CLASS", c)) then
-                local drv = driverOf(c)
-                local cx, cy, cz = getCoords(c)
-                if drv and drv ~= pedEntity and cx
-                    and dist3(cx, cy, cz, L.x, L.y, L.z) <= P.cfg.lakaHoldRadius
-                    and not truthy(ncall("IS_PED_DEAD_OR_DYING", drv, true)) then
-                    ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", drv, true)
-                    ncall("TASK_VEHICLE_TEMP_ACTION", drv, c, 27, 8000)
-                    ncall("BRING_VEHICLE_TO_HALT", c, 5.0, 10, false)
-                    ncall("SET_VEHICLE_BRAKE_LIGHTS", c, true)
-                    held[#held + 1] = { veh = c, drv = drv, at = t, frozen = false }
-                    if #held >= P.cfg.lakaHoldMax then break end
-                end
-            end
-        end
-    end
-    -- Penanganan selesai / dibatalkan / OFF DUTY: semua kendaraan yang ditahan boleh jalan lagi
-    function P.lakaTrafficRelease()
-        local held = P.lakaHeld
-        P.lakaHeld = {}
-        for _, h in ipairs(held) do
-            if exists(h.veh) then
-                ncall("FREEZE_ENTITY_POSITION", h.veh, false)
-                ncall("SET_VEHICLE_HANDBRAKE", h.veh, false)
-                ncall("SET_VEHICLE_BRAKE_LIGHTS", h.veh, false)
-                ncall("SET_VEHICLE_ENGINE_ON", h.veh, true, true, false)
-            end
-            if h.drv and exists(h.drv) then
-                ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", h.drv, false)
-                ncall("CLEAR_PED_TASKS", h.drv)
-                if exists(h.veh) then
-                    ncall("TASK_VEHICLE_DRIVE_WANDER", h.drv, h.veh, 12.0, 786603)
-                end
-                ncall("SET_PED_KEEP_TASK", h.drv, true)
-            end
-        end
-    end
-    local function cleanupLaka()
-        local L = P.laka
-        P.trace("laka: cleanup")
-        if L and L.amb then cleanupAmb(L) end
-        if L and L.tow then
-            for _, job in ipairs(L.tow.jobs) do
-                if job.truck then cleanupTow(job) end
-            end
-        end
-        if L then
-            for _, v in ipairs(L.veh or {}) do killEntity(v) end
-            for _, p in ipairs(L.peds or {}) do killEntity(p) end
-        end
-        clearProps("tkp")
-        P.lakaTrafficRelease()   -- cone sudah diangkat: lalu lintas sekitar boleh jalan lagi
-        hideBlip("lakaBlip")
-        hideBlip("lakaArea")
-        P.spawnJob = nil
-        P.laka = nil
-    end
-    local function beginLakaSpawn()
-        local L = P.laka
-        if not L then return end
-        local hashes = {}
-        local function h(name)
-            local v = ncall("GET_HASH_KEY", name)
-            if type(v) == "number" and v ~= 0 then
-                hashes[#hashes + 1] = v
-                return v
-            end
-            return nil
-        end
-        L.hA  = h(L.sc.a[1])
-        L.hB  = h(L.sc.b[1])
-        L.hP1 = h(LAKA_PED_MODELS[1])
-        L.hP2 = h(LAKA_PED_MODELS[2])
-        L.phase = "spawning"
-        P.spawnJob = { hashes = hashes, reqAt = now() }
-    end
-    local function playDispatchSound()
-        if not P.cfg.dispatchSound then return end
-        ncall("PLAY_SOUND_FRONTEND", -1, LAKA_DISPATCH_BEEP[1], LAKA_DISPATCH_BEEP[2], true)
-        if #LAKA_DISPATCH_REPORTS > 0 then
-            ncall("PLAY_POLICE_REPORT", LAKA_DISPATCH_REPORTS[math.random(#LAKA_DISPATCH_REPORTS)], 0.0)
-        end
-    end
-    local function fmtDist(m)
-        if m >= 1000 then return string.format("%.1f km", m / 1000) end
-        return string.format("%d m", math.floor(m / 10) * 10)
-    end
-    local function startLaka(x, y, z, heading, immediate)
-        if P.laka then return false end
-        local sc = LAKA_SCENARIOS[math.random(#LAKA_SCENARIOS)]
-        P.laka = {
-            x = x, y = y, z = z, h = heading or 0.0,
-            sc = sc,
-            cause = LAKA_CAUSES[math.random(#LAKA_CAUSES)],
-            atFault = math.random(2),
-            phase = "dispatch",
-            veh = {}, peds = {},
-            done = { secured = false, victims = false, ambulance = false,
-                     statements = false, tkp = false, derek = false },
-            mistakes = 0,
-        }
-        -- blip lokasi kecelakaan: berkedip merah + rute GPS
-        P.trace("laka: blip")
-        local b = ensureBlip("lakaBlip", x, y, z, LAKA_BLIP_SPRITE, LAKA_BLIP_COLOUR, "TKP Kecelakaan")
-        if b then
-            ncall("SET_BLIP_SPRITE", b, LAKA_BLIP_SPRITE)
-            ncall("SET_BLIP_SCALE", b, 1.0)
-            ncall("SET_BLIP_FLASHES", b, true)
-            ncall("SET_BLIP_ROUTE", b, true)
-        end
-        local area = ensureAreaBlip("lakaArea", x, y, z, 120.0, LAKA_BLIP_COLOUR)
-        if area then ncall("SET_BLIP_FLASHES", area, true) end
-        if immediate then
-            beginLakaSpawn()
-            notify("~r~[Laka] Kecelakaan (" .. sc.name .. ") di depanmu. Buka F6 > Laka Lantas.")
-        else
-            P.trace("laka: suara")
-            playDispatchSound()
-            P.trace("laka: notif")
-            local px, py, pz = getCoords(ped())
-            local where = ""
-            if px then where = " sekitar " .. fmtDist(dist3(px, py, pz, x, y, z)) .. " dari posisimu" end
-            notify("~r~[Dispatch] Laporan kecelakaan lalu lintas (" .. sc.name .. ")" .. where
-                .. ". Area kecelakaan ditandai di peta, GPS aktif.")
-        end
-        return true
-    end
-    -- Cek titik ada di jalan raya (native tanpa pointer, aman).
-    -- true = jalan raya, false = bukan jalan, nil = native tidak tersedia (tidak bisa dicek)
-    function P.isOnRoad(x, y, z)
-        local r = ncall("IS_POINT_ON_ROAD", x, y, z, 0)
-        if r == nil then return nil end
-        return truthy(r)
-    end
-    -- Cadangan kalau native road node tidak tersedia: pakai posisi kendaraan lalu lintas
-    -- di sekitar pemain (pasti berada di jalan).
-    local function findTrafficSpot(px, py, pz, own)
-        local base = math.random() * 2 * math.pi
-        for i = 0, 7 do
-            local ang = base + i * math.pi / 4
-            local v = ncall("GET_CLOSEST_VEHICLE", px + math.cos(ang) * 110.0, py + math.sin(ang) * 110.0, pz, 60.0, 0, 70)
-            if type(v) == "number" and v ~= 0 and v ~= own and isTrafficClass(ncall("GET_VEHICLE_CLASS", v)) then
-                local vx, vy, vz = getCoords(v)
-                if vx and dist3(px, py, pz, vx, vy, vz) > 60.0 then
-                    local h = ncall("GET_ENTITY_HEADING", v) or 0.0
-                    local x, y = offsetXY(vx, vy, h, 0.0, 25.0)
-                    return x, y, vz - 0.8, h
-                end
-            end
-        end
-        return nil
-    end
-    -- Pilih lokasi dispatch TANPA native pointer. Urutan:
-    --   1) road node (hanya kalau P.cfg.useRoadNode = true)
-    --   2) titik di P.dispatchSpots yang jaraknya pas (dmin - dmax dari pemain)
-    --   3) jalan tempat kendaraan lalu lintas di dekat pemain
-    --   4) titik di P.dispatchSpots terdekat yang lebih jauh dari dmin
-    -- Mengembalikan x, y, z, heading (atau nil).
-    function P.pickDispatchSpot(pedEntity, px, py, pz, dmin, dmax)
-        P.trace("dispatch: pilih lokasi")
-        if P.cfg.useRoadNode then
-            for _ = 1, 6 do
-                local ang  = math.random() * 2 * math.pi
-                local dist = dmin + math.random() * (dmax - dmin)
-                local nx, ny, nz, nh = getRoadNode(px + math.cos(ang) * dist, py + math.sin(ang) * dist, pz)
-                if nx then return nx, ny, nz, nh end
-            end
-        end
-        local inRange, beyond, beyondD = {}, nil, 1e9
-        for _, sp in ipairs(P.dispatchSpots) do
-            local d = math.sqrt((sp.x - px) ^ 2 + (sp.y - py) ^ 2)
-            if d >= dmin and d <= dmax then
-                inRange[#inRange + 1] = sp
-            elseif d > dmax and d < beyondD then
-                beyond, beyondD = sp, d
-            end
-        end
-        if #inRange > 0 then
-            local sp = inRange[math.random(#inRange)]
-            if #inRange > 1 and sp == P.lastSpot then
-                sp = inRange[math.random(#inRange)]   -- hindari lokasi yang sama berturut-turut
-            end
-            P.lastSpot = sp
-            P.trace("dispatch: lokasi " .. sp.name)
-            return sp.x, sp.y, sp.z, sp.h or 0.0
-        end
-        local own = ncall("GET_VEHICLE_PED_IS_IN", pedEntity, false)
-        local x, y, z, h = findTrafficSpot(px, py, pz, own)
-        if x then return x, y, z, h end
-        if beyond then
-            P.lastSpot = beyond
-            return beyond.x, beyond.y, beyond.z, beyond.h or 0.0
-        end
-        return nil
-    end
-    -- JISUNG PATCH: LOKASI LAKA ACAK, HANYA DI JALAN RAYA.
-    -- Cuma pakai IS_POINT_ON_ROAD (native tanpa pointer, aman di Velora). Titik kandidat dicari acak
-    -- di sekitar area kota (P.dispatchSpots dipakai sebagai patokan area), digeser ke jalan terdekat,
-    -- lalu dicek: jalannya harus lurus/menerus (bukan gang/parkiran) dan cukup lebar (min. 2 lajur).
-    -- Arah kendaraan (heading) diambil dari arah jalannya. Kalau tidak ketemu, jatuh ke cara lama.
-    P.roadProbes = 0
-    function P.probeRoad(x, y, z)
-        P.roadProbes = P.roadProbes + 1
-        return P.isOnRoad(x, y, z) == true
-    end
-    -- cari tinggi (z) jalan di titik x,y: coba beberapa tinggi di sekitar z0
-    function P.roadZ(x, y, z0)
-        for _, dz in ipairs({ 0.0, 8.0, -8.0, 20.0, -20.0 }) do
-            if P.probeRoad(x, y, z0 + dz) then return z0 + dz end
-        end
-        return nil
-    end
-    -- true-ish: z, heading kalau titik ada di jalan raya (menerus & lebar)
-    function P.roadInfo(x, y, z0)
-        local z = P.roadZ(x, y, z0)
-        if not z then return nil end
-        local bestSc, bestAng = -1, 0.0
-        for k = 0, 11 do
-            local a = k * math.pi / 12
-            local dx, dy = math.cos(a), math.sin(a)
-            local sc = 0
-            for _, d in ipairs({ 12.0, -12.0, 24.0, -24.0 }) do
-                if P.probeRoad(x + dx * d, y + dy * d, z) then sc = sc + 1 end
-            end
-            if sc > bestSc then bestSc, bestAng = sc, a end
-        end
-        if bestSc < 4 then return nil end   -- harus menerus 24 m ke dua arah
-        local qx, qy = -math.sin(bestAng), math.cos(bestAng)
-        -- lebar: titik 3.5 m ke kiri & kanan harus masih jalan (min. 2 lajur)
-        if not (P.probeRoad(x + qx * 3.5, y + qy * 3.5, z) and P.probeRoad(x - qx * 3.5, y - qy * 3.5, z)) then
-            return nil
-        end
-        -- heading GTA: maju = (-sin h, cos h); arah jalan (cos a, sin a)  ->  h = a - 90 derajat
-        local h = math.deg(bestAng) - 90.0   -- (tanpa atan2, kompatibel semua versi Lua)
-        return z, h % 360.0
-    end
-    -- geser titik ke jalan terdekat (lingkaran makin besar), lalu cek jalan raya
-    function P.snapRoad(x, y, z0)
-        for r = 0.0, 40.0, 8.0 do
-            local n = (r == 0.0) and 1 or 8
-            for k = 0, n - 1 do
-                local a = k * (2 * math.pi / n) + math.random() * 0.4
-                local qx, qy = x + math.cos(a) * r, y + math.sin(a) * r
-                local z, h = P.roadInfo(qx, qy, z0)
-                if z then return qx, qy, z, h end
-                if P.roadProbes > 1400 then return nil end
-            end
-        end
-        return nil
-    end
-    P.lakaSkipAnchor = { ["Del Perro Pier"] = true, ["Bandara LSIA"] = true }
-    function P.randomRoadSpot(px, py, pz, dmin, dmax)
-        P.roadProbes = 0
-        local function far(x, y)
-            local d = math.sqrt((x - px) ^ 2 + (y - py) ^ 2)
-            return d >= dmin and d <= dmax
-        end
-        -- tahap 1: acak di sekitar area kota / kota kecil (anchor), geser ke jalan
-        for _ = 1, 14 do
-            local sp = P.dispatchSpots[math.random(#P.dispatchSpots)]
-            if not P.lakaSkipAnchor[sp.name or ""] then
-                local ang, rad = math.random() * 2 * math.pi, 15.0 + math.random() * 220.0
-                local x, y = sp.x + math.cos(ang) * rad, sp.y + math.sin(ang) * rad
-                if far(x, y) then
-                    local rx, ry, rz, rh = P.snapRoad(x, y, sp.z)
-                    if rx and far(rx, ry) then return rx, ry, rz, rh end
-                end
-            end
-            if P.roadProbes > 1400 then return nil end
-        end
-        -- tahap 2: acak langsung di sekitar pemain (tinggi diambil dari posisi pemain)
-        for _ = 1, 10 do
-            local ang = math.random() * 2 * math.pi
-            local rad = dmin + math.random() * (dmax - dmin)
-            local rx, ry, rz, rh = P.snapRoad(px + math.cos(ang) * rad, py + math.sin(ang) * rad, pz)
-            if rx and far(rx, ry) then return rx, ry, rz, rh end
-            if P.roadProbes > 1400 then return nil end
-        end
-        return nil
-    end
-    -- Lokasi kecelakaan dispatch: HANYA di jalan raya.
-    --   1) titik P.dispatchSpots yang terkonfirmasi jalan (IS_POINT_ON_ROAD) & jaraknya pas
-    --   2) jalan tempat kendaraan lalu lintas di dekat pemain (pasti jalan)
-    -- Tidak ada cadangan ke titik non-jalan (plaza, pier, bandara, dll).
-    function P.pickLakaSpot(pedEntity, px, py, pz, dmin, dmax)
-        -- JISUNG PATCH: coba lokasi acak di jalan raya dulu; kalau gagal baru cara lama di bawah
-        local rx, ry, rz, rh = P.randomRoadSpot(px, py, pz, dmin, dmax)
-        if rx then
-            P.lastSpot = nil
-            return rx, ry, rz, rh
-        end
-        local ok = {}
-        for _, sp in ipairs(P.dispatchSpots) do
-            local d = math.sqrt((sp.x - px) ^ 2 + (sp.y - py) ^ 2)
-            if d >= dmin and d <= dmax and P.isOnRoad(sp.x, sp.y, sp.z) == true then
-                ok[#ok + 1] = sp
-            end
-        end
-        if #ok > 0 then
-            local sp = ok[math.random(#ok)]
-            if #ok > 1 and sp == P.lastSpot then sp = ok[math.random(#ok)] end
-            P.lastSpot = sp
-            return sp.x, sp.y, sp.z, sp.h or 0.0
-        end
-        local own = ncall("GET_VEHICLE_PED_IS_IN", pedEntity, false)
-        local x, y, z, h = findTrafficSpot(px, py, pz, own)
-        if x and P.isOnRoad(x, y, z) ~= false then return x, y, z, h end
-        return nil
-    end
-    local function startLakaDispatch(pedEntity, silent)
-        if P.laka then return false end
-        local px, py, pz = getCoords(pedEntity)
-        if not px then return false end
-        local x, y, z, h = P.pickLakaSpot(pedEntity, px, py, pz, 350.0, 900.0)
-        if x then
-            P.autoFails = 0
-            return startLaka(x, y, z, h, false)
-        end
-        if not silent then
-            notify("~r~[Laka] Lokasi kecelakaan belum ketemu, tunggu laporan dispatch berikutnya.")
-        end
-        return false
-    end
-    local function spawnLakaEntities()
-        local L = P.laka
-        if not L then return end
-        local bx, by = offsetXY(L.x, L.y, L.h, 2.6, 3.2)
-        local vA = ncall("CREATE_VEHICLE", L.hA, L.x, L.y, L.z + 0.5, L.h, false, false, false)
-        local vB = ncall("CREATE_VEHICLE", L.hB, bx, by, L.z + 0.5, (L.h + 75.0) % 360.0, false, false, false)
-        if not (type(vA) == "number" and vA ~= 0 and type(vB) == "number" and vB ~= 0) then
-            killEntity(vA)
-            killEntity(vB)
-            notify("~r~[Laka] Gagal membuat kendaraan TKP, dibatalkan.")
-            cleanupLaka()
-            return
-        end
-        for _, v in ipairs({ vA, vB }) do
-            ncall("SET_VEHICLE_ON_GROUND_PROPERLY", v)
-            ncall("SET_ENTITY_AS_MISSION_ENTITY", v, true, true)
-            ncall("SET_VEHICLE_DAMAGE", v, 0.0, 2.0, 0.3, 350.0, 200.0, true)
-            ncall("SET_VEHICLE_DAMAGE", v, 1.0, 0.0, 0.3, 300.0, 200.0, true)
-            ncall("SET_VEHICLE_ENGINE_HEALTH", v, 150.0)
-            ncall("SET_VEHICLE_ENGINE_ON", v, false, true, true)
-            ncall("SET_VEHICLE_INDICATOR_LIGHTS", v, 0, true)   -- lampu hazard
-            ncall("SET_VEHICLE_INDICATOR_LIGHTS", v, 1, true)
-            L.veh[#L.veh + 1] = v
-        end
-        -- Pengemudi A luka ringan (di dalam mobil). Korban B tergeletak di dekat mobilnya:
-        -- PINGSAN (bisa diangkut ambulans) atau MENINGGAL (jenazah dievakuasi ambulans).
-        local pA = ncall("CREATE_PED_INSIDE_VEHICLE", vA, 4, L.hP1, -1, false, false)
-        local hB = (L.h + 75.0) % 360.0
-        local vx, vy = offsetXY(bx, by, hB, -2.4, 0.0)
-        local pB = ncall("CREATE_PED", 5, L.hP2, vx, vy, L.z + 1.0, hB, false, false)
-        L.bState = (math.random() < 0.5) and "pingsan" or "meninggal"
-        local hp = { 170, 200 }   -- korban B (pingsan/meninggal) dijaga hidup+kebal supaya bisa memainkan animasi berbaring
-        for i, p in ipairs({ pA, pB }) do
-            if type(p) == "number" and p ~= 0 then
-                ncall("SET_ENTITY_AS_MISSION_ENTITY", p, true, true)
-                ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", p, true)
-                ncall("SET_ENTITY_HEALTH", p, hp[i], 0)
-                L.peds[#L.peds + 1] = p
-            end
-        end
-                if type(pB) == "number" and pB ~= 0 then
-            L.victim = pB
-            -- JISUNG PATCH: korban berbaring pakai animasi (bukan cuma ragdoll).
-            -- Kebal + tidak bisa ragdoll supaya pose tidak rusak; dipulihkan kalau fallback.
-            ncall("SET_ENTITY_INVINCIBLE", pB, true)
-            ncall("SET_PED_CAN_RAGDOLL", pB, false)
-            local list = LAKA_VICTIM_ANIMS[L.bState] or LAKA_VICTIM_ANIMS.pingsan
-            local pick = list[math.random(#list)]
-            L.vAnim = { dict = pick[1], name = pick[2], startAt = now(), playedAt = 0 }
-            ncall("REQUEST_ANIM_DICT", pick[1])
-        end
-        L.phase = "onscene"
-        local b = Polisi.lakaBlip
-        if b then
-            ncall("SET_BLIP_ROUTE", b, false)
-            ncall("SET_BLIP_FLASHES", b, false)
-        end
-        if Polisi.lakaArea then ncall("SET_BLIP_FLASHES", Polisi.lakaArea, false) end
-        notify("~r~[Laka] Tiba di TKP. Lalu lintas sekitar ditahan. Buka F6 > Laka Lantas untuk mulai menangani.")
-    end
-    local function updateSpawn()
-        local job = P.spawnJob
-        if not job then return end
-        if not P.laka then
-            P.spawnJob = nil
-            return
-        end
-        local allLoaded = true
-        for _, hsh in ipairs(job.hashes) do
-            ncall("REQUEST_MODEL", hsh)
-            if not truthy(ncall("HAS_MODEL_LOADED", hsh)) then allLoaded = false end
-        end
-        if not allLoaded then
-            if now() - job.reqAt > LAKA_MODEL_TIMEOUT then
-                notify("~r~[Laka] Model kendaraan/ped gagal dimuat, TKP dibatalkan.")
-                cleanupLaka()
-            end
-            return
-        end
-        spawnLakaEntities()
-        for _, hsh in ipairs(job.hashes) do ncall("SET_MODEL_AS_NO_LONGER_NEEDED", hsh) end
-        P.spawnJob = nil
-    end
-        -- JISUNG PATCH: jalankan & jaga animasi korban laka (non-blocking, dipanggil dari lakaTick).
-    local function victimAnimStep(L, t)
-        local A = L.vAnim
-        local v = L.victim
-        if not A or A.fallback or L.victimLoaded or not v or not exists(v) then return end
-        ncall("REQUEST_ANIM_DICT", A.dict)
-        if truthy(ncall("HAS_ANIM_DICT_LOADED", A.dict)) then
-            local needPlay = (A.playedAt == 0)
-            if not needPlay and t - A.playedAt > 1500 then
-                -- animasi bisa terputus (tertabrak/dll): mainkan ulang kalau sudah tidak jalan
-                local r = ncall("IS_ENTITY_PLAYING_ANIM", v, A.dict, A.name, 3)
-                if r ~= nil and not truthy(r) then needPlay = true end
-            end
-            if needPlay then
-                ncall("TASK_PLAY_ANIM", v, A.dict, A.name, 8.0, -8.0, -1, 1, 0.0, false, false, false)
-                A.playedAt = t
-            end
-        elseif t - A.startAt > LAKA_ANIM_TIMEOUT then
-            -- dict tidak ada/gagal dimuat: kembali ke perilaku lama
-            A.fallback = true
-            ncall("SET_PED_CAN_RAGDOLL", v, true)
-            if L.bState == "meninggal" then
-                ncall("SET_ENTITY_INVINCIBLE", v, false)
-                ncall("SET_ENTITY_HEALTH", v, 0, 0)
-            else
-                ncall("SET_PED_TO_RAGDOLL", v, 90000, 90000, 0, false, false, false)
-                L.ragdollAt = t + 60000
-            end
-        end
-    end
-    local function lakaTick(pedEntity)
-        local L = P.laka
-        if not L then return end
-        if L.phase == "dispatch" then
-            local px, py, pz = getCoords(pedEntity)
-            if px and dist3(px, py, pz, L.x, L.y, L.z) <= 120.0 then
-                beginLakaSpawn()
-            end
-            return
-        end
-        if L.phase ~= "onscene" then return end
-        local t = now()
-        if t < (L.stepAt or 0) then return end
-        L.stepAt = t + 500
-        -- lalu lintas sekitar TKP ditahan diam selama penanganan
-        P.lakaTrafficTick(L, t, pedEntity)
-        victimAnimStep(L, t)   -- JISUNG PATCH: animasi korban
-        -- korban pingsan: ulangi ragdoll supaya tetap tergeletak
-        if L.bState == "pingsan" and not L.victimLoaded and L.victim and exists(L.victim)
-            and L.ragdollAt and t >= L.ragdollAt then
-            ncall("SET_PED_TO_RAGDOLL", L.victim, 90000, 90000, 0, false, false, false)
-            L.ragdollAt = t + 60000
-        end
-        -- ambulans asli: datang -> angkat korban -> pergi
-        if L.amb and not L.amb.done then ambStep(L, t) end
-        -- JISUNG PATCH: bagian derek dianggap selesai begitu SEMUA kendaraan sudah terangkut
-        -- (sudah dinaikkan ke derek). Tidak perlu menunggu mobil derek pergi / hilang.
-        if L.tow and not L.done.derek then
-            local allLoaded = true
-            for _, job in ipairs(L.tow.jobs) do
-                if not (job.done or job.phase == "leaving") then allLoaded = false break end
-            end
-            if allLoaded then
-                L.done.derek = true
-                for _, p in ipairs(L.peds) do
-                    if p ~= L.victim then killEntity(p) end
-                end
-                notify("~g~[Laka] Kendaraan sudah diangkut derek. Bagian derek selesai.")
-            end
-        end
-        -- derek tetap dijalankan di latar belakang sampai berangkat & dihapus, walau langkah derek sudah selesai
-        if L.tow and #L.tow.jobs > 0 then
-            for i = #L.tow.jobs, 1, -1 do
-                local job = L.tow.jobs[i]
-                towStep(job, t)
-                if job.done then table.remove(L.tow.jobs, i) end
-            end
-            if #L.tow.jobs == 0 then L.veh = {} end
-        end
-    end
-    local function autoDispatchTick(pedEntity)
-        if not true or P.autoDisabled or P.laka then return end
-        local t = now()
-        if P.lakaNextAt == 0 then
-            P.lakaNextAt = t + 120000 + math.random() * (240000 - 120000)
-            return
-        end
-        if t < P.lakaNextAt then return end
-        P.lakaNextAt = 0
-        if not startLakaDispatch(pedEntity, true) then
-            -- gagal: coba lagi sebentar lagi, jangan langsung dimatikan permanen
-            P.autoFails = P.autoFails + 1
-            if P.autoFails >= 5 then
-                P.autoDisabled = true
-                notify("~r~[Laka] Dispatch otomatis dimatikan (lokasi tidak ditemukan).")
-            else
-                P.lakaNextAt = t + 30000
-            end
-        end
-    end
-    local function finishLaka()
-        local L = P.laka
-        if not L then return end
-        P.stats.laka = P.stats.laka + 1
-        local letter = (L.atFault == 1) and "A" or "B"
-        notify("~g~[Laka] Laporan Polisi selesai: pengemudi " .. letter
-            .. " lalai (Ps.310 UU LLAJ). Salah kesimpulan: " .. L.mistakes .. "x. TKP dibuka kembali, lalu lintas berjalan lagi.")
-        cleanupLaka()
-    end
-    local function submitReport(choice)
-        local L = P.laka
-        if not L then return end
-        if choice == L.atFault then
-            finishLaka()
-            P.ui.open = false
-        else
-            L.mistakes = L.mistakes + 1
-            local letter = (L.atFault == 1) and "A" or "B"
-            notify("~r~[Laka] Kesimpulan tidak sesuai bukti TKP. Petunjuk: "
-                .. string.format(L.cause.clue, letter))
-            gotoScreen("laka")
-            P.ui.open = false   -- menu ditutup; buka lagi dengan [>] di dekat kendaraan
-        end
-    end
-    ----------------------------------------------------------------
-    -- SUSUNAN MENU
-    ----------------------------------------------------------------
-    local function stepRow(label, done, enabled, why, act)
-        return {
-            label = label,
-            right = done and "SELESAI" or nil,
-            rightGood = done,
-            disabled = (not done) and (not enabled),
-            act = function()
-                if done then
-                    notify("~y~[Laka] Langkah ini sudah selesai.")
-                elseif not enabled then
-                    notify("~y~[Laka] " .. why)
-                else
-                    act()
-                end
-            end,
-        }
-    end
-    local function rowsMain(pedEntity)
-        local rows = {}
-        if not P.ui.hideTilang then
-            rows[#rows + 1] = { label = "Hentikan Kendaraan (Tilang)", act = function() actStopFront(pedEntity) end }
-        end
-        if P.razia then
-            rows[#rows + 1] = { label = "Kendaraan Terjaring Razia", right = queueCount() .. " unit",
-                act = function() gotoScreen("queue") end }
-            rows[#rows + 1] = { label = "Bubarkan Pos Razia", act = function() stopRazia() end }
-        else
-            rows[#rows + 1] = { label = "Pasang Pos Razia Di Sini", act = function()
-                startRazia(pedEntity)
-                P.ui.open = false
-            end }
-        end
-        rows[#rows + 1] = { label = "Laka Lantas", right = P.laka and "AKTIF" or nil,
-            act = function() gotoScreen("laka") end }
-        rows[#rows + 1] = { label = "Speed Gun (Radar)", right = P.ext.radarOn and "ON" or "OFF",
-            rightGood = P.ext.radarOn, act = function()
-                P.ext.radarOn = not P.ext.radarOn
-                P.ext.radarT = nil
-                notify(P.ext.radarOn and "~g~[Radar] Speed gun AKTIF. Hadapkan ke lalu lintas, lalu pilih 'Hentikan Target Radar'."
-                    or "~y~[Radar] Speed gun dimatikan.")
-                P.ui.open = false
-            end }
-        if P.ext.radarOn then
-            local T = P.ext.radarT
-            rows[#rows + 1] = { label = "Hentikan Target Radar",
-                right = (T and exists(T.veh)) and string.format("%.0f km/j", T.kmh) or nil,
-                act = function() P.ext.radarStop(pedEntity) end }
-        end
-        rows[#rows + 1] = { label = "Atur Lalu Lintas (Gatur)", act = function() P.ext.gatur(pedEntity) end }
-        rows[#rows + 1] = { label = "Statistik Tugas", act = function()
-            notify("~b~[Statistik] Diperiksa: " .. P.stats.diperiksa .. " | Tilang: " .. P.stats.tilang
-                .. " | Denda: " .. fmtRp(P.stats.denda) .. " | Laka ditangani: " .. P.stats.laka
-                .. " | Kabur: " .. (P.stats.kabur or 0) .. " | Tertangkap: " .. (P.stats.tertangkap or 0)
-                .. " | Radar: " .. (P.stats.radar or 0) .. " | Tes alkohol: " .. (P.stats.alkohol or 0)
-                .. " | Gatur: " .. (P.stats.gatur or 0))
-        end }
-        rows[#rows + 1] = { label = "Tutup", act = function() P.ui.open = false end }
-        return rows, "MENU POLANTAS"
-    end
-    local function rowsQueue(pedEntity)
-        local rows, n = {}, 0
-        for _, rec in ipairs(P.holds) do
-            if rec.razia and not rec.released then
-                n = n + 1
-                local d = distToEntity(pedEntity, rec.veh)
-                rows[#rows + 1] = {
-                    label = n .. ". " .. recLabel(rec),
-                    right = rec.checked and "DIPERIKSA" or string.format("%.0fm", d),
-                    rightGood = rec.checked,
-                    act = function()
-                        if d > INSPECT_DIST then
-                            notify("~y~[Razia] Dekati kendaraan dulu (< " .. INSPECT_DIST .. " m).")
-                            return
-                        end
-                        P.hold = rec
-                        gotoScreen("stop")
-                    end,
-                }
-            end
-        end
-        if n == 0 then
-            rows[1] = { label = "(belum ada kendaraan terjaring)", disabled = true, act = function() end }
-        end
-        return rows, "TERJARING RAZIA"
-    end
-    local function rowsStop(pedEntity)
-        local rec = P.hold
-        if not rec or rec.released then
-            gotoScreen("main")
-            return rowsMain(pedEntity)
-        end
-        local rows = {}
-        rows[#rows + 1] = {
-            label = "Periksa Surat & Kelengkapan",
-            right = rec.checked and "SELESAI" or nil, rightGood = rec.checked,
-            act = function()
-                if rec.checked then
-                    notify("~y~[Polantas] Kendaraan ini sudah diperiksa.")
-                    return
-                end
-                if distToEntity(pedEntity, rec.veh) > INSPECT_DIST then
-                    notify("~y~[Polantas] Dekati kendaraan dulu (< " .. INSPECT_DIST .. " m).")
-                    return
-                end
-                startTask("Memeriksa SIM / STNK...", 4000, function()
-                    inspectRec(rec)
-                    P.ui.open = true
-                    gotoScreen("stop")
-                end, "WORLD_HUMAN_CLIPBOARD")
-            end,
-        }
-        rows[#rows + 1] = { label = "Tes Alkohol (Breath Test)",
-            right = rec.alkohol and (rec.alkohol == "pos" and "POSITIF" or "NEGATIF") or nil,
-            rightGood = (rec.alkohol == "neg"),
-            act = function() P.ext.alcoholTest(rec, pedEntity) end }
-        local _, n = pickedTotal(rec)
-        rows[#rows + 1] = { label = "Buat Tilang", right = (n > 0) and (n .. " pasal") or nil,
-            act = function() gotoScreen("pelanggaran") end }
-        rows[#rows + 1] = { label = "Lepas (Teguran Lisan)", act = function()
-            releaseRec(rec)
-            P.hold = nil
-            notify("~y~[Polantas] Pengemudi diberi teguran lisan dan dipersilakan jalan.")
-            gotoScreen("main")
-            P.ui.open = false   -- menu langsung ditutup
-        end }
-        local info = string.format("%s | %.0f km/j", recLabel(rec), rec.speed)
-        return rows, "TILANG  " .. info
-    end
-    local function rowsPelanggaran(pedEntity)
-        local rec = P.hold
-        if not rec or rec.released then
-            gotoScreen("main")
-            return rowsMain(pedEntity)
-        end
-        local rows = {}
-        for _, v in ipairs(PELANGGARAN) do
-            local on = rec.picked[v.key] and true or false
-            rows[#rows + 1] = {
-                label = (on and "[X] " or "[  ] ") .. v.label,
-                right = fmtRp(v.denda),
-                act = function() rec.picked[v.key] = (not on) or nil end,
-            }
-        end
-        local total = pickedTotal(rec)
-        local function writeSlip(kind)
-            local _, n = pickedTotal(rec)
-            if n == 0 then
-                notify("~r~[Tilang] Belum ada pelanggaran yang dipilih.")
-                return
-            end
-            startTask("Menulis slip tilang...", 2500, function()
-                if rec.released or not exists(rec.veh) then
-                    notify("~y~[Tilang] Kendaraan sudah tidak ada / dilepas.")
-                else
-                    issueSlip(rec, kind)
-                end
-                P.ui.open = true
-                gotoScreen("main")
-            end, P.cfg.clip)
-        end
-        rows[#rows + 1] = { label = "Terbitkan Slip BIRU", right = fmtRp(total),
-            act = function() writeSlip("biru") end }
-        rows[#rows + 1] = { label = "Terbitkan Slip MERAH (sidang)",
-            act = function() writeSlip("merah") end }
-        return rows, "PELANGGARAN  " .. recLabel(rec)
-    end
-    -- Keluar dari menu Laka: kalau dibuka lewat [>] di dekat kendaraan -> tutup, kalau lewat F6 -> ke menu utama
-    function P.leaveLakaMenu()
-        if P.ui.lakaDirect then
-            P.ui.open = false
-        else
-            gotoScreen("main")
-        end
-    end
-    local function rowsLaka(pedEntity)
-        local L = P.laka
-        local rows = {}
-        if not L then
-            rows[#rows + 1] = { label = "Menunggu laporan dispatch kecelakaan...", disabled = true, act = function() end }
-            rows[#rows + 1] = { label = "Kembali", act = function() gotoScreen("main") end }
-            return rows, "LAKA LANTAS"
-        end
-        if L.phase ~= "onscene" then
-            rows[#rows + 1] = { label = "Menuju TKP (GPS aktif di peta)", disabled = true, act = function() end }
-            rows[#rows + 1] = { label = "Batalkan Penanganan", act = function()
-                cleanupLaka()
-                notify("~y~[Laka] Penanganan dibatalkan.")
-                P.leaveLakaMenu()
-            end }
-            return rows, "LAKA: " .. L.sc.name
-        end
-        local qx, qy, qz = getCoords(pedEntity)
-        local d = qx and dist3(qx, qy, qz, L.x, L.y, L.z) or 9999.0
-        local atSite = d <= LAKA_WORK_DIST
-        local D = L.done
-        local farMsg = "Kamu harus berada di TKP (radius " .. LAKA_WORK_DIST .. " m)."
-        local letter = (L.atFault == 1) and "A" or "B"
-        rows[#rows + 1] = stepRow("1. Amankan TKP (pasang cone)", D.secured, atSite, farMsg, function()
-            startTask("Mengamankan TKP...", 4000, function()
-                local offs = { { -0.2, -5.0 }, { 2.8, -2.0 }, { 1.3, -7.0 },
-                               { 0.0, 8.0 }, { 2.8, 8.0 }, { 1.4, 10.0 } } -- JISUNG PATCH: cone lebih dekat ke kendaraan
-                for _, o in ipairs(offs) do
-                    local cx, cy = offsetXY(L.x, L.y, L.h, o[1], o[2])
-                    queueProp("tkp", cx, cy, L.z - 0.5)
-                end
-                D.secured = true
-                notify("~g~[Laka] TKP diamankan, lalu lintas dialihkan.")
-                P.ui.open = true
-                gotoScreen("laka")
-            end, P.cfg.clip)
-        end)
-        rows[#rows + 1] = stepRow("2. Periksa korban", D.victims, atSite and D.secured,
-            atSite and "Amankan TKP dulu." or farMsg, function()
-            startTask("Memeriksa kondisi korban...", 5000, function()
-                D.victims = true
-                if L.bState == "meninggal" then
-                    notify("~y~[Laka] Pengemudi A (" .. L.sc.a[2] .. ") luka ringan. Pengemudi B ("
-                        .. L.sc.b[2] .. ") MENINGGAL di tempat, jenazah perlu dievakuasi ambulans.")
-                else
-                    notify("~y~[Laka] Pengemudi A (" .. L.sc.a[2] .. ") luka ringan. Pengemudi B ("
-                        .. L.sc.b[2] .. ") PINGSAN tidak sadarkan diri, butuh ambulans.")
-                end
-                P.ui.open = true
-                gotoScreen("laka")
-            end, "CODE_HUMAN_MEDIC_KNEEL")
-        end)
-        local ambLabel = "3. Panggil ambulans"
-        if L.amb and not D.ambulance then ambLabel = "3. Ambulans dalam perjalanan..." end
-        rows[#rows + 1] = stepRow(ambLabel, D.ambulance, D.victims and not L.amb,
-            L.amb and "Ambulans sudah dipanggil, tunggu." or "Periksa korban dulu.", function()
-            -- JISUNG PATCH: memanggil ambulans = animasi bicara di radio
-            startTask("Memanggil ambulans lewat radio...", 3500, function()
-                if P.laka ~= L or L.amb then return end
-                startAmbulance(L)
-                notify("~b~[Laka] Ambulans dipanggil.")
-                P.ui.open = true
-                gotoScreen("laka")
-            end, nil, P.cfg.radioAnim)
-        end)
-        rows[#rows + 1] = stepRow("4. Ambil keterangan pengemudi", D.statements, atSite and D.secured,
-            atSite and "Amankan TKP dulu." or farMsg, function()
-            startTask("Meminta keterangan pengemudi...", 6000, function()
-                D.statements = true
-                if L.bState == "meninggal" then
-                    notify("~y~[Laka] Pengemudi B meninggal, hanya pengemudi A yang bisa dimintai keterangan.")
-                    notify("~y~[Laka] Pengemudi A mengaku tidak ingat jelas kejadiannya dan tampak gugup.")
-                else
-                    notify("~y~[Laka] Pengemudi A dan B saling menyalahkan. Pengemudi " .. letter
-                        .. " tampak gugup dan keterangannya berubah-ubah.")
-                end
-                P.ui.open = true
-                gotoScreen("laka")
-            end, "WORLD_HUMAN_CLIPBOARD")
-        end)
-        rows[#rows + 1] = stepRow("5. Olah TKP (ukur & foto)", D.tkp, atSite and D.secured,
-            atSite and "Amankan TKP dulu." or farMsg, function()
-            startTask("Mengolah TKP (ukur, foto)...", 8000, function()
-                D.tkp = true
-                notify("~y~[Laka] Temuan TKP: " .. string.format(L.cause.clue, letter))
-                P.ui.open = true
-                gotoScreen("laka")
-            end, "WORLD_HUMAN_CLIPBOARD")
-        end)
-        local derekLabel = "6. Panggil derek (evakuasi)"
-        if L.tow and not D.derek then derekLabel = "6. Derek dalam perjalanan..." end
-        rows[#rows + 1] = stepRow(derekLabel, D.derek, D.tkp and not L.tow,
-            L.tow and "Derek sudah dipanggil, tunggu." or "Olah TKP dulu sebelum kendaraan dievakuasi.", function()
-            -- JISUNG PATCH: memanggil derek = animasi bicara di radio
-            startTask("Memanggil derek lewat radio...", 3500, function()
-                if P.laka ~= L or L.tow then return end
-                startLakaTow(L)
-                notify("~b~[Laka] Derek dipanggil.")
-                P.ui.open = true
-                gotoScreen("laka")
-            end, nil, P.cfg.radioAnim)
-        end)
-        local ready = D.victims and D.ambulance and D.statements and D.tkp and D.derek
-        rows[#rows + 1] = {
-            label = "7. Buat Laporan Polisi",
-            disabled = not ready,
-            act = function()
-                if not ready then
-                    notify("~y~[Laka] Selesaikan langkah 1-6 dulu.")
-                    return
-                end
-                gotoScreen("report")
-            end,
-        }
-        rows[#rows + 1] = { label = "Batalkan Penanganan", act = function()
-            cleanupLaka()
-            notify("~y~[Laka] Penanganan dibatalkan.")
-            P.leaveLakaMenu()
-        end }
-        return rows, "LAKA: " .. L.sc.name
-    end
-    local function rowsReport()
-        local rows = {}
-        rows[#rows + 1] = { label = "Pengemudi A lalai", act = function() submitReport(1) end }
-        rows[#rows + 1] = { label = "Pengemudi B lalai", act = function() submitReport(2) end }
-        rows[#rows + 1] = { label = "Kembali", act = function() gotoScreen("laka") end }
-        return rows, "KESIMPULAN LAPORAN"
-    end
-    local function buildScreen(pedEntity)
-        local s = P.ui.screen
-        if s:sub(1, 4) == "pdh_" then return P.pdhRows(pedEntity, s) end
-        if s == "queue" then return rowsQueue(pedEntity) end
-        if s == "stop" then return rowsStop(pedEntity) end
-        if s == "pelanggaran" then return rowsPelanggaran(pedEntity) end
-        if s == "laka" then return rowsLaka(pedEntity) end
-        if s == "report" then return rowsReport() end
-        return rowsMain(pedEntity)
-    end
-    local BACK_OF = { queue = "main", stop = "main", pelanggaran = "stop", laka = "main", report = "laka" }
-    ----------------------------------------------------------------
-    -- RESET & TICK POLANTAS
-    ----------------------------------------------------------------
-    -- Pemain jalan kaki di sekitar kendaraan / TKP kecelakaan (siap buka menu Laka dengan [>])
-    function P.findNearLaka(pedEntity)
-        local LAKA_PROMPT_DIST = 10.0   -- jarak ke kendaraan/TKP buat muncul petunjuk [>] MENU LAKA
-        local L = P.laka
-        if not L or L.phase ~= "onscene" then return nil end
-        if truthy(ncall("IS_PED_IN_ANY_VEHICLE", pedEntity, false)) then return nil end
-        local px, py, pz = getCoords(pedEntity)
-        if not px then return nil end
-        if dist3(px, py, pz, L.x, L.y, L.z) <= LAKA_PROMPT_DIST then return L end
-        for _, v in ipairs(L.veh) do
-            if exists(v) and distToEntity(pedEntity, v) <= LAKA_PROMPT_DIST then return L end
-        end
-        return nil
-    end
-    -- Matikan HP (panah atas / INPUT_PHONE = 27) selama proses tilang
-    local function blockPhone()
-        ncall("DISABLE_CONTROL_ACTION", 0, CTRL_UP, true)
-        ncall("DISABLE_CONTROL_ACTION", 0, 27, true)
-    end
-    -- Selama MENU apa pun terbuka (menu duty, Polantas, PDH): panah atas tidak membuka HP dan
-    -- tombol pukul (bulat / B di controller, tombol serang di keyboard) dimatikan.
-    --   172 = panah atas (HP), 27 = buka HP
-    --   140/141/142 = serangan jarak dekat (pukul), 263/264 = melee attack 1/2, 24/257 = serang
-    -- (disimpan di P, BUKAN local: batas Lua 200 variabel local level atas sudah penuh)
-    P.MENU_BLOCK_CONTROLS = { 172, 27, 24, 257, 140, 141, 142, 263, 264 }
-    function P.blockMenuKeys()
-        for _, c in ipairs(P.MENU_BLOCK_CONTROLS) do
-            ncall("DISABLE_CONTROL_ACTION", 0, c, true)
-        end
-    end
-    -- Animasi pegang clipboard selama menu tilang (stop / pelanggaran) terbuka.
-    -- Saat progress "Periksa SIM/STNK" jalan, animasinya diambil alih startTask,
-    -- lalu dipasang lagi setelah menu tilang terbuka kembali.
-    local function clipboardTick(pedEntity)
-        if P.task then
-            P.clipOn = false
-            return
-        end
-        -- clipboard dipegang selama menu tilang (stop / pelanggaran) atau menu Laka (di TKP) terbuka
-        local want = false
-        -- JISUNG PATCH: selama proses tilang berjalan (kendaraan ditahan & belum diterbitkan/dilepas),
-        -- animasi clipboard terus dipegang, walau menu tilang ditutup/disembunyikan.
-        local hh = P.hold
-        if hh ~= nil and not hh.released and exists(hh.veh)
-            and not truthy(ncall("IS_PED_IN_ANY_VEHICLE", pedEntity, false))
-            and distToEntity(pedEntity, hh.veh) <= 15.0 then
-            want = true
-        elseif P.ui.open and not truthy(ncall("IS_PED_IN_ANY_VEHICLE", pedEntity, false)) then
-            local sc = P.ui.screen
-            if sc == "stop" or sc == "pelanggaran" then
-                local h = P.hold
-                want = (h ~= nil) and not h.released
-            -- menu "laka" / "report": TANPA animasi clipboard supaya pemain tetap bisa berjalan
-            elseif sc == "pdh_spkt" then
-                want = (P.pdh.spkt ~= nil) and P.pdh.spkt.phase == "present"
-            elseif sc == "pdh_kasus" then
-                want = (P.pdh.kas ~= nil) and P.pdh.kas.phase == "onscene" and P.pdh.kas.calm == true
-            end
-        end
-        local t = now()
-        if want then
-            if not P.clipOn then
-                P.clipOn = true
-                P.clipCheckAt = t + 1500
-                ncall("TASK_START_SCENARIO_IN_PLACE", pedEntity, P.cfg.clip, 0, true)
-            elseif t >= P.clipCheckAt then
-                -- animasi bisa putus kalau pemain bergerak: pasang lagi (hanya kalau native-nya ada)
-                P.clipCheckAt = t + 1500
-                if N.IS_PED_USING_ANY_SCENARIO and not truthy(ncall("IS_PED_USING_ANY_SCENARIO", pedEntity))
-                    and (tonumber(ncall("GET_ENTITY_SPEED", pedEntity)) or 0.0) < 0.6 then   -- JISUNG PATCH: pasang lagi hanya kalau pemain diam
-                    ncall("TASK_START_SCENARIO_IN_PLACE", pedEntity, P.cfg.clip, 0, true)
-                end
-            end
-        elseif P.clipOn then
-            P.clipOn = false
-            ncall("CLEAR_PED_TASKS", pedEntity)
-        end
-    end
-    ----------------------------------------------------------------
-    -- FITUR POLISI PDH & PDL (bukan lalu lintas)
-    --   PDH (s_m_y_cop_01, dinas harian):
-    --     - Pelayanan SPKT          -> warga pelapor otomatis muncul di loket (koordinat tetap,
-    --                                  P.pdh.cfg.spktPos); berdiri di marker SPKT (spktMenuPos), tekan [>].
-    --                                  Hanya 2 laporan:
-    --                                  1) KEHILANGAN KENDARAAN -> lacak blip di peta, kejar,
-    --                                     borgol pelaku, amankan kendaraan (derek)
-    --                                  2) PENJUALAN NARKOBA -> transaksi di area kumuh / gang:
-    --                                     periksa, kejar, borgol, amankan barang bukti
-    --   PDL (s_m_y_sheriff_01, dinas lapangan):
-    --     - Patroli Dialogis/Sambang -> titik patroli, penyuluhan warga (Binmas)
-    --     - Gangguan Kamtibmas       -> keributan warga (mediasi / amankan / teguran)
-    -- Semua state ada di P.pdh (tidak menambah variabel local level atas).
-    ----------------------------------------------------------------
-    P.pdh = {
-        stats   = { patroli = 0, spkt = 0, kamtibmas = 0, tawuran = 0, curanmor = 0, barang = 0, narkoba = 0 },
-        patrol  = nil,     -- { pts = {...}, idx, visited }
-        spkt    = nil,     -- layanan SPKT yang sedang berjalan
-        kas     = nil,     -- kasus keributan yang sedang ditangani
-        spawn   = nil,     -- antrian pembuatan ped (non-blocking)
-        leave   = {},      -- ped yang berjalan pergi, dihilangkan kalau sudah jauh
-        arrests = {},      -- pelaku diborgol yang menunggu / naik mobil polisi (jemputan Polsek)
-        pending = false,   -- ada panggilan dispatch yang belum diterima
-        theft   = nil,     -- tugas kendaraan hilang (curanmor) yang sedang berjalan
-        spktNextAt = 0,    -- jadwal warga pelapor SPKT berikutnya
-        find    = nil,     -- tugas lanjutan: cari barang hilang (dari laporan kehilangan)
-        dealer  = nil,     -- tugas lanjutan: selidiki penjual narkoba (dari laporan warga)
-        nextAt  = 0,
-        leaveAt = 0,
-        cfg = {
-            autoDispatch = true,      -- panggilan keributan otomatis dari dispatch
-            autoMinMs    = 150000,
-            autoMaxMs    = 300000,
-            patrolPoints = 3,         -- jumlah titik per patroli
-            patrolMin    = 50.0,      -- jarak titik patroli dari posisimu (m)
-            patrolMax    = 90.0,
-            patrolStopMs = 1000,      -- berhenti selama ini di titik kuning -> sambang otomatis
-            patrolReach  = 6.0,       -- harus sedekat ini ke titik buat sambang
-            workDist     = 30.0,      -- harus di dalam radius ini buat kerja di lokasi keributan
-            promptDist   = 10.0,      -- jarak muncul petunjuk [>] di lokasi kasus
-            wargaDist    = 8.0,       -- jarak maks. ke warga pelapor
-            spawnAhead   = 22.0,      -- keributan muncul sejauh ini di depanmu
-            modelTimeout = 6000,
-            idle         = "WORLD_HUMAN_STAND_IMPATIENT",
-            fightAll     = true,      -- true = SEMUA jenis keributan berupa baku hantam; false = hanya yg fight=true
-            fightCheckMs = 1500,      -- cek berkala: warga yang berhenti berkelahi disuruh berkelahi lagi
-            blipRadius   = 60.0,      -- radius area keributan di peta
-            -- Laporan keributan (dispatch): lokasi ditandai di peta, warga muncul saat kamu mendekat
-            dispatchMin  = 150.0,     -- jarak lokasi laporan dari posisimu (m)
-            dispatchMax  = 450.0,
-            kasSpawnDist = 80.0,      -- warga muncul begitu kamu sedekat ini dari lokasi
-            -- Patroli: tawuran acak di titik patroli
-            tawuranChance    = 0.35,   -- peluang sebuah titik patroli sedang ada tawuran (0.0 - 1.0)
-            tawuranPedsMin   = 8,      -- jumlah warga tawuran (acak antara min - max), dua kubu saling serang
-            tawuranPedsMax   = 10,
-            tawuranNeedSpot  = true,   -- true = tawuran HANYA di tawuranSpots (kalau tak ada yang dekat -> titik biasa)
-            tawuranSpotMin   = 100.0,  -- lokasi tawuran dipilih yang jaraknya dari posisimu antara min - max (m)
-            tawuranSpotMax   = 900.0,
-            -- Lokasi sepi untuk tawuran. KOORDINAT INI PERKIRAAN -- cek di game & ganti sesuai peta servermu.
-            tawuranSpots = {
-                { x = -1113.0, y = -1182.0, z = 3.0,  name = "Kolong Jembatan Kanal" },
-                { x =   156.0, y = -1590.0, z = 29.5, name = "Kolong Flyover Strawberry" },
-                { x =   440.0, y = -1770.0, z = 28.8, name = "Kolong Tol Rancho" },
-                { x =  1075.0, y = -2440.0, z = 28.5, name = "Kolong Jembatan Sungai" },
-            },
-            tawuranSpawnDist = 75.0,   -- tawuran muncul begitu kamu sedekat ini dari titik
-            tawuranArea      = 40.0,   -- radius area merah di peta
-            -- Amankan ke Polsek
-            cuffCopAnim  = { "mp_arresting", "a_uncuff", 1 },  -- animasi polisi saat memborgol { dict, anim, flag }
-            cuffDict     = "mp_arresting",   -- animasi pelaku: tangan di belakang (diborgol)
-            cuffAnim     = "idle",
-            carModel     = "police2",         -- mobil penjemput
-            copModel     = "s_m_y_sheriff_01",   -- sopir mobil penjemput
-            carSpawnDist = 50.0,             -- mobil muncul sejauh ini dari lokasi
-            carArriveMs  = 60000,            -- batas waktu mobil menuju lokasi
-            carDriveMode = 786468,           -- menyalip / menerobos lalu lintas
-            carSpeed     = 20.0,             -- m/s
-            carBoardMs   = 9000,             -- batas waktu pelaku naik mobil
-            carLeaveMinMs = 3000,
-            carLeaveMaxMs = 120000,
-            carFarDist   = 120.0,            -- mobil dihilangkan kalau sudah sejauh ini dari pemain
-            -- Kendaraan hilang (laporan warga di SPKT -> lacak blip -> kejar -> borgol -> amankan)
-            theftDistMin   = 300.0,    -- titik terakhir kendaraan terlihat, jaraknya dari posisimu (m)
-            theftDistMax   = 600.0,
-            theftAreaR     = 100.0,    -- radius area pencarian di peta (sebelum kendaraan terlihat)
-            theftSpawnDist = 220.0,    -- kendaraan muncul begitu kamu sedekat ini dari titik laporan
-            theftPedModel  = "a_m_y_soucent_01",   -- model pelaku
-            theftCruise    = 14.0,     -- kecepatan pelaku sebelum sadar dikejar (m/s)
-            theftFlee      = 30.0,     -- kecepatan pelaku saat kabur (m/s)
-            theftDriveMode = 786468,   -- menyalip / menerobos lalu lintas
-            theftAlertDist = 90.0,     -- pelaku sadar dikejar kalau kamu sedekat ini
-            theftCatchDist = 14.0,     -- jarak "menempel" ke kendaraan pelaku
-            theftCatchMs   = 12000,    -- menempel selama ini -> pelaku terdesak & berhenti
-            theftStuckMs   = 3000,     -- kendaraan pelaku macet/terjepit selama ini (kamu dekat) -> berhenti
-            theftHuntMaxMs = 600000,   -- batas waktu pengejaran sejak kendaraan terlihat (10 menit)
-            theftCuffDist  = 3.0,      -- jarak ke pelaku buat memborgol
-            theftCarDist   = 6.0,      -- jarak ke kendaraan buat mengamankan
-            theftBlipMs    = 500,      -- blip kendaraan diperbarui tiap ini
-            handsUpDict    = "missminuteman_1ig_2",   -- animasi pelaku menyerah (tangan di atas)
-            handsUpAnim    = "handsup_base",
-            -- Tugas lanjutan setelah laporan warga selesai
-            findDistMin      = 150.0,   -- lokasi barang hilang, jaraknya dari posisimu (m)
-            findDistMax      = 400.0,
-            findAreaR        = 60.0,    -- radius area pencarian di peta
-            findNearDist     = 40.0,    -- sedekat ini -> mulai fase cari (marker biru muncul)
-            findReach        = 3.0,     -- harus sedekat ini ke marker buat mencari
-            findSearchMs     = 6000,
-            findHandoverDist = 15.0,    -- serahkan barang: cukup kembali ke dekat Polsek
-            dealDistMin      = 200.0,   -- lokasi laporan penjual narkoba, jaraknya dari posisimu (m)
-            dealDistMax      = 500.0,
-            dealAreaR        = 70.0,
-            dealSpawnDist    = 90.0,    -- terlapor muncul begitu kamu sedekat ini
-            dealPedModel     = "a_m_y_soucent_01",
-            dealPromptDist   = 3.5,     -- jarak buat memeriksa terlapor
-            dealFleeChance   = 0.6,     -- peluang terlapor kabur saat diperiksa (0.0 - 1.0)
-            dealFleeMs       = 14000,   -- kabur selama ini lalu kehabisan tenaga & menyerah
-            dealCatchDist    = 3.0,     -- tersusul sedekat ini -> langsung menyerah
-            aimSurrender     = true,    -- TODONG: arahkan senjata ke NPC yang kabur -> NPC berhenti & angkat tangan
-            aimDist          = 30.0,    -- jarak maksimal todong masih efektif (m)
-            aimHoldMs        = 500,     -- senjata harus terus diarahkan selama ini (ms) sebelum NPC tunduk
-            dealLostDist     = 150.0,   -- terlalu jauh -> terlapor lolos, tugas gagal
-            dealCuffDist     = 3.0,
-            dealBuyerFleeDist = 14.0,   -- pembeli kabur kalau kamu sedekat ini
-            dealAnimDict     = "mp_common",       -- animasi transaksi (serah-terima)
-            dealAnimA        = "givetake1_a",     -- penjual
-            dealAnimB        = "givetake1_b",     -- pembeli
-            -- Lokasi transaksi narkoba: area kumuh / gang / kolong. Dipilih yang jaraknya >= dealDistMin.
-            -- KOORDINAT INI PERKIRAAN -- cek di game & ganti sesuai peta servermu. (h = arah hadap, opsional)
-            dealSpots = {
-                { x =  126.0, y = -1930.0, z = 21.4, name = "Gang Grove Street" },
-                { x =  -1113.0, y = -1182.0, z = 3.0,  name = "Gang Kolong Jembatan Kanal" },
-                { x =   156.0, y = -1590.0, z = 29.5, name = "Gang Kolong Flyover Strawberry" },
-                { x =   440.0, y = -1770.0, z = 28.8, name = "Permukiman Kumuh Rancho" },
-                { x =  1075.0, y = -2440.0, z = 28.5, name = "Kolong Jembatan Sungai" },
-            },
-            -- Laporan SPKT: marker menu SPKT di spktMenuPos, warga pelapor SELALU muncul di spktPos (otomatis)
-            spktAuto         = true,
-            spktMenuPos      = { x = 440.27701, y = -978.76434, z = 30.68965 },   -- berdiri di marker, tekan [>]
-            spktMenuDist     = 1.5,      -- jarak ke marker buat bisa tekan [>]
-            spktPos          = { x = 439.82269, y = -981.69403, z = 30.68965, h = 358.8 },   -- posisi & hadap pelapor
-            spktAutoMinMs    = 30000,   -- jeda antar warga pelapor (acak min - max)
-            spktAutoMaxMs    = 90000,
-            spktSpawnDist    = 90.0,    -- warga muncul begitu kamu sedekat ini dari loket
-        },
-    }
-    P.pdh.PEDS = { "a_m_y_business_01", "a_f_y_business_01", "a_m_y_hipster_01", "a_f_y_hipster_01" }
-    P.pdh.SPOTS = {
-        { "Pos Ronda Warga",  "Warga diimbau aktif ronda malam dan segera lapor bila ada orang mencurigakan." },
-        { "Pasar / Pertokoan", "Pedagang diingatkan menjaga barang dan mewaspadai copet." },
-        { "Permukiman",       "Warga diimbau waspada curanmor: kunci ganda dan jangan parkir sembarangan." },
-        { "Sekolah",          "Siswa diberi penyuluhan tertib berlalu lintas dan anti tawuran." },
-        { "Taman Kota",       "Pengunjung diingatkan menjaga barang bawaan dan tidak membawa barang berharga." },
-    }
-    -- Kendaraan curian (curanmor). model = model bawaan GTA V; label = jenis yang dilaporkan.
-    P.pdh.THEFT_VEHS = {
-        { model = "asea",    label = "Sedan Asea" },
-        { model = "premier", label = "Sedan Premier" },
-        { model = "sultan",  label = "Sedan Sultan" },
-        { model = "blista",  label = "Hatchback Blista" },
-        { model = "bison",   label = "Pick-up Bison" },
-        { model = "faggio",  label = "Motor Matic Faggio" },
-    }
-    -- { nama warna di laporan, id warna GTA }
-    P.pdh.THEFT_COLOURS = {
-        { "hitam", 0 }, { "silver", 4 }, { "merah", 27 },
-        { "biru", 64 }, { "putih", 111 }, { "kuning", 88 },
-    }
-    -- kode wilayah plat nomor (plat GTA maksimal 8 karakter)
-    P.pdh.THEFT_AREAS = { "B", "D", "H", "F", "R", "AD", "AA" }
-    -- kind = "kehilangan" -> Surat Tanda Terima Laporan Kehilangan (STTLK), bukan pidana
-    -- kind = "pidana"     -> Laporan Polisi (LP), ada unsur pidana (pencurian / penipuan)
-    P.pdh.REPORTS = {
-        -- 1) kehilangan kendaraan -> STTLK, setelah selesai: tugas lacak & kejar pelaku
-        { t = "Kendaraan hilang dari halaman parkir",              kind = "kehilangan", vehicle = true },
-        -- 2) penjualan narkoba -> Laporan Polisi, setelah selesai: tugas selidiki & tangkap terlapor
-        { t = "Warga melapor ada transaksi narkoba di gang / permukiman kumuh", kind = "pidana", task = "jual" },
-    }
-    P.pdh.KAS_TYPES = {
-        { name = "Cekcok mulut soal parkir", right = "mediasi",
-          cond = "Tidak ada korban luka. Kedua pihak hanya adu mulut.",
-          stmt = "Keduanya salah paham soal parkir, tidak ada korban, dan mau berdamai." },
-        { name = "Perkelahian warga", right = "amankan", fight = true,
-          cond = "Salah satu pihak memar di wajah karena dipukul.",
-          stmt = "Ada korban luka akibat pemukulan dan korban ingin memproses secara hukum (Ps.351 KUHP)." },
-        { name = "Warga mabuk membuat gaduh", right = "teguran",
-          cond = "Tidak ada korban luka. Satu orang tampak mabuk dan berteriak-teriak.",
-          stmt = "Hanya membuat gaduh, tidak ada korban, dan tidak ada yang mau melapor." },
-    }
-    function P.pdhDocNo(prefix)
-        local mm, yy = 9, 2026
-        pcall(function()
-            if os and os.date then
-                mm = tonumber(os.date("%m")) or mm
-                yy = tonumber(os.date("%Y")) or yy
-            end
-        end)
-        local rom = { "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII" }
-        return string.format("%s/%d/%s/%d/SPKT", prefix, math.random(100, 999), rom[mm] or "IX", yy)
-    end
-    -- "pdh" = SPKT (pelayanan), "pdl" = lapangan (patroli dialogis + gangguan kamtibmas)
-    function P.pdhMode()
-        local m = POLICE_MODELS[state.appliedIndex or 0]
-        if m and m.pdl then return "pdl" end
-        return "pdh"
-    end
-    function P.pdhBack()
-        if P.ui.lakaDirect then
-            P.ui.open = false
-        else
-            gotoScreen("pdh_main")
-        end
-    end
-    ----------------------------------------------------------------
-    -- PED: pembuatan non-blocking & pelepasan
-    ----------------------------------------------------------------
-    function P.pdhMakePed(hash, x, y, z, h, scenario)
-        local p = ncall("CREATE_PED", 5, hash, x, y, z + 1.0, h, false, false)
-        if type(p) ~= "number" or p == 0 then return nil end
-        ncall("SET_ENTITY_AS_MISSION_ENTITY", p, true, true)
-        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", p, true)
-        if scenario then ncall("TASK_START_SCENARIO_IN_PLACE", p, scenario, 0, true) end
-        return p
-    end
-    function P.pdhBeginSpawn(kind, x, y, z, h)
-        local job = { kind = kind, x = x, y = y, z = z, h = h, reqAt = now(), hashes = {} }
-        local n = 1
-        if kind == "kas" then
-            n = 2
-        elseif kind == "taw" then
-            local c = P.pdh.cfg
-            n = math.random(c.tawuranPedsMin, c.tawuranPedsMax)
-        end
-        job.pedHashes = {}
-        local seen = {}
-        for _ = 1, n do
-            local hs = ncall("GET_HASH_KEY", P.pdh.PEDS[math.random(#P.pdh.PEDS)])
-            if type(hs) == "number" and hs ~= 0 then
-                job.pedHashes[#job.pedHashes + 1] = hs
-                -- tawuran: model unik saja yang diminta (jumlah ped banyak)
-                if kind ~= "taw" or not seen[hs] then
-                    seen[hs] = true
-                    job.hashes[#job.hashes + 1] = hs
-                end
-            end
-        end
-        if #job.pedHashes < n then return false end
-        P.pdh.spawn = job
-        return true
-    end
-    function P.pdhSpawnWarga(job)
-        local S = P.pdh.spkt
-        if not S then return end
-        local p = P.pdhMakePed(job.hashes[1], job.x, job.y, job.z, job.h, P.pdh.cfg.idle)
-        if not p then
-            notify("~r~[SPKT] Gagal membuat warga pelapor, dibatalkan.")
-            P.pdh.spkt = nil
-            return
-        end
-        S.ped, S.phase = p, "present"
-        notify("~b~[SPKT] Warga pelapor sudah di loket SPKT. Berdiri di marker SPKT, tekan [>] untuk melayani.")
-    end
-    function P.pdhSpawnKas(job)
-        local K = P.pdh.kas
-        if not K then return end
-        local ax, ay = offsetXY(job.x, job.y, job.h, -0.7, 0.0)
-        local bx, by = offsetXY(job.x, job.y, job.h,  0.7, 0.0)
-        local fight = P.pdh.cfg.fightAll or K.ty.fight
-        local idle  = (not fight) and P.pdh.cfg.idle or nil   -- yang berkelahi tidak diberi animasi diam
-        local a = P.pdhMakePed(job.hashes[1], ax, ay, job.z, (job.h - 90.0) % 360.0, idle)
-        local b = P.pdhMakePed(job.hashes[2], bx, by, job.z, (job.h + 90.0) % 360.0, idle)
-        if not (a and b) then
-            if a then killEntity(a) end
-            if b then killEntity(b) end
-            notify("~r~[Kamtibmas] Gagal membuat warga di lokasi, dibatalkan.")
-            P.pdh.kas = nil
-            return
-        end
-        K.peds, K.phase = { a, b }, "onscene"
-        K.calm = not fight
-        if fight then
-            P.pdhFightStart(K)
-            notify("~r~[Kamtibmas] Tiba di lokasi: " .. K.ty.name .. ". Warga sedang BERKELAHI!")
-            notify("~r~[Kamtibmas] Dekati & buka F6 > Gangguan Kamtibmas untuk menghentikan.")
-        else
-            notify("~r~[Kamtibmas] Tiba di lokasi: " .. K.ty.name .. ". Buka F6 > Gangguan Kamtibmas.")
-        end
-    end
-    -- Warga berkelahi: kebal (tidak bisa mati), tidak kabur, saling serang terus
-    function P.pdhFightStart(K)
-        local a, b = K.peds[1], K.peds[2]
-        for _, p in ipairs(K.peds) do
-            ncall("SET_ENTITY_INVINCIBLE", p, true)
-            ncall("SET_PED_DIES_WHEN_INJURED", p, false)
-            ncall("SET_PED_COMBAT_ATTRIBUTES", p, 46, true)   -- selalu melawan
-            ncall("SET_PED_COMBAT_ATTRIBUTES", p, 5, true)    -- melawan walau lawan bersenjata
-            ncall("SET_PED_FLEE_ATTRIBUTES", p, 0, false)     -- jangan kabur
-        end
-        ncall("TASK_COMBAT_PED", a, b, 0, 16)
-        ncall("TASK_COMBAT_PED", b, a, 0, 16)
-        pcall(P.live.requestBackup, "scene", nil, nil, nil, ped())   -- JISUNG PATCH: unit bantuan
-        K.fightAt = now() + P.pdh.cfg.fightCheckMs
-    end
-    -- Polisi menghentikan keributan: warga berhenti berkelahi & berdiri tenang
-    function P.pdhCalmKas(K)
-        K.calm = true
-        for _, p in ipairs(K.peds or {}) do
-            if exists(p) then
-                ncall("CLEAR_PED_TASKS", p)
-                ncall("TASK_START_SCENARIO_IN_PLACE", p, P.pdh.cfg.idle, 0, true)
-            end
-        end
-    end
-    -- Jaga supaya warga terus berkelahi (bangun dari ragdoll -> lanjut berkelahi, HP tidak habis)
-    function P.pdhKasFightTick()
-        local K = P.pdh.kas
-        if not K or K.phase ~= "onscene" or K.calm or not K.peds then return end
-        local t = now()
-        if t < (K.fightAt or 0) then return end
-        K.fightAt = t + P.pdh.cfg.fightCheckMs
-        local a, b = K.peds[1], K.peds[2]
-        if not (exists(a) and exists(b)) then return end
-        for i, p in ipairs({ a, b }) do
-            local other = (i == 1) and b or a
-            local hp = ncall("GET_ENTITY_HEALTH", p)
-            if type(hp) == "number" and hp < 150 then
-                ncall("SET_ENTITY_HEALTH", p, 200, 0)
-            end
-            if not truthy(ncall("IS_PED_RAGDOLL", p)) and not truthy(ncall("IS_PED_IN_COMBAT", p, other)) then
-                ncall("TASK_COMBAT_PED", p, other, 0, 16)
-            end
-        end
-    end
-    -- Blip lokasi keributan di peta (berkedip merah + area), hilang saat kasus selesai/dibatalkan
-    function P.pdhKasBlipTick()
-        local D = P.pdh
-        local K = D.kas
-        if K then
-            if D.kasBlipFor ~= K then
-                local t = now()
-                if t < (D.kasBlipAt or 0) then return end
-                D.kasBlipAt = t + 1000
-                local b = ensureBlip("pdhKasBlip", K.x, K.y, K.z, 1, 1, "Keributan Warga")
-                if not b then return end
-                ncall("SET_BLIP_SCALE", b, 1.0)
-                ncall("SET_BLIP_FLASHES", b, true)
-                if K.phase == "dispatch" then
-                    ncall("SET_BLIP_ROUTE", b, true)
-                    D.kasRoute = true
-                end
-                local a = ensureAreaBlip("pdhKasArea", K.x, K.y, K.z, D.cfg.blipRadius, 1)
-                if a then ncall("SET_BLIP_FLASHES", a, true) end
-                D.kasBlipFor = K
-            end
-            -- sudah tiba di lokasi: GPS dimatikan
-            if D.kasRoute and K.phase ~= "dispatch" then
-                D.kasRoute = false
-                if Polisi.pdhKasBlip then ncall("SET_BLIP_ROUTE", Polisi.pdhKasBlip, false) end
-            end
-        elseif D.kasBlipFor then
-            D.kasRoute = false
-            D.kasBlipFor = nil
-            hideBlip("pdhKasBlip")
-            hideBlip("pdhKasArea")
-        end
-    end
-    ----------------------------------------------------------------
-    -- AMANKAN KE POLSEK: polisi memborgol -> pelaku diborgol -> tunggu mobil polisi -> dijemput
-    ----------------------------------------------------------------
-    function P.pdhArrestCleanup(J)
-        for _, p in ipairs(J.peds) do
-            if exists(p) then killEntity(p) end
-        end
-        if J.drv and exists(J.drv) then killEntity(J.drv) end
-        if J.veh and exists(J.veh) then killEntity(J.veh) end
-    end
-    function P.pdhArrestFallback(J, reason)
-        if reason then notify("~y~[Polsek] " .. reason) end
-        P.pdhArrestCleanup(J)
-        J.done = true
-        notify("~g~[Polsek] Pelaku sudah dibawa ke Polsek.")
-    end
-    function P.pdhStartArrest(K)
-        local c = P.pdh.cfg
-        local J = {
-            peds = {}, phase = "load", phaseAt = now(), at = now(),
-            x = K.x, y = K.y, z = K.z, h = K.h or 0.0,
-            hV = ncall("GET_HASH_KEY", c.carModel),
-            hD = ncall("GET_HASH_KEY", c.copModel),
-        }
-        for _, p in ipairs(K.peds or {}) do
-            if exists(p) then J.peds[#J.peds + 1] = p end
-        end
-        P.pdh.arrests[#P.pdh.arrests + 1] = J
-    end
-    -- tangan pelaku di belakang punggung (diborgol)
-    function P.pdhApplyCuffs(J)
-        local c = P.pdh.cfg
-        for _, p in ipairs(J.peds) do
-            if exists(p) then
-                ncall("CLEAR_PED_TASKS", p)
-                ncall("SET_ENABLE_HANDCUFFS", p, true)
-                ncall("TASK_PLAY_ANIM", p, c.cuffDict, c.cuffAnim, 8.0, -8.0, -1, 49, 0.0, false, false, false)
-            end
-        end
-        J.cuffed = true
-    end
-    function P.pdhArrestTarget(J)
-        for _, p in ipairs(J.peds) do
-            if exists(p) then
-                local x, y, z = getCoords(p)
-                if x then return x, y, z end
-            end
-        end
-        return J.x, J.y, J.z
-    end
-    function P.pdhArrestDrive(J)
-        local tx, ty, tz = P.pdhArrestTarget(J)
-        ncall("TASK_VEHICLE_DRIVE_TO_COORD_LONGRANGE", J.drv, J.veh, tx, ty, tz,
-            P.pdh.cfg.carSpeed, P.pdh.cfg.carDriveMode, 8.0)
-        J.taskAt = now()
-    end
-    function P.pdhArrestStep(J, t)
-        local c = P.pdh.cfg
-        -- 1) borgol dipasang begitu animasi siap (kalau gagal dimuat, dilewati)
-        if not J.cuffed then
-            ncall("REQUEST_ANIM_DICT", c.cuffDict)
-            if truthy(ncall("HAS_ANIM_DICT_LOADED", c.cuffDict)) then
-                P.pdhApplyCuffs(J)
-            elseif t - J.at > 4000 then
-                J.cuffed = true
-            end
-        end
-        -- semua pelaku hilang (mis. dihapus game) -> bersihkan
-        if J.phase ~= "leaving" then
-            local alive = 0
-            for _, p in ipairs(J.peds) do
-                if exists(p) then alive = alive + 1 end
-            end
-            if alive == 0 then
-                P.pdhArrestCleanup(J)
-                J.done = true
-                return
-            end
-        end
-        -- 2) mobil polisi dibuat bertahap (mobil -> sopir -> pengaturan -> jalan)
-        if J.phase == "load" then
-            if not J.sub then
-                if type(J.hV) ~= "number" or J.hV == 0 or type(J.hD) ~= "number" or J.hD == 0 then
-                    P.pdhArrestFallback(J, "Model mobil polisi tidak ditemukan.")
-                    return
-                end
-                ncall("REQUEST_MODEL", J.hV)
-                ncall("REQUEST_MODEL", J.hD)
-                if not (truthy(ncall("HAS_MODEL_LOADED", J.hV)) and truthy(ncall("HAS_MODEL_LOADED", J.hD))) then
-                    if t - J.phaseAt > c.modelTimeout then
-                        P.pdhArrestFallback(J, "Model mobil polisi gagal dimuat.")
-                    end
-                    return
-                end
-                local sx, sy = offsetXY(J.x, J.y, J.h, 0.0, c.carSpawnDist)
-                local veh = ncall("CREATE_VEHICLE", J.hV, sx, sy, J.z + 1.0, (J.h + 180.0) % 360.0, false, false, false)
-                if type(veh) ~= "number" or veh == 0 then
-                    P.pdhArrestFallback(J, "Gagal membuat mobil polisi.")
-                    return
-                end
-                J.veh, J.sub = veh, 1
-                return
-            end
-            if not exists(J.veh) then P.pdhArrestFallback(J, "Mobil polisi hilang.") return end
-            if J.sub == 1 then
-                ncall("SET_VEHICLE_ON_GROUND_PROPERLY", J.veh)
-                ncall("SET_ENTITY_AS_MISSION_ENTITY", J.veh, true, true)
-                local drv = ncall("CREATE_PED_INSIDE_VEHICLE", J.veh, 4, J.hD, -1, false, false)
-                if type(drv) ~= "number" or drv == 0 then
-                    P.pdhArrestFallback(J, "Gagal membuat sopir mobil polisi.")
-                    return
-                end
-                J.drv, J.sub = drv, 2
-                return
-            end
-            if not exists(J.drv) then P.pdhArrestFallback(J, "Sopir mobil polisi hilang.") return end
-            if J.sub == 2 then
-                ncall("SET_ENTITY_AS_MISSION_ENTITY", J.drv, true, true)
-                ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", J.drv, true)
-                ncall("SET_VEHICLE_ENGINE_ON", J.veh, true, true, false)
-                ncall("SET_VEHICLE_SIREN", J.veh, true)
-                ncall("SET_DRIVER_ABILITY", J.drv, 1.0)
-                ncall("SET_DRIVER_AGGRESSIVENESS", J.drv, 1.0)
-                ncall("SET_MODEL_AS_NO_LONGER_NEEDED", J.hV)
-                ncall("SET_MODEL_AS_NO_LONGER_NEEDED", J.hD)
-                J.sub = 3
-                return
-            end
-            P.pdhArrestDrive(J)
-            J.phase, J.phaseAt = "approach", t
-            notify("~b~[Polsek] Mobil polisi sedang menuju lokasi untuk menjemput pelaku.")
-            return
-        end
-        if not (exists(J.veh) and exists(J.drv)) then
-            P.pdhArrestFallback(J, "Mobil polisi hilang.")
-            return
-        end
-        -- 3) mobil menuju lokasi
-        if J.phase == "approach" then
-            if t - (J.taskAt or 0) > 10000 then P.pdhArrestDrive(J) end
-            local tx, ty, tz = P.pdhArrestTarget(J)
-            local vx, vy, vz = getCoords(J.veh)
-            local d = vx and dist3(vx, vy, vz, tx, ty, tz) or 9999.0
-            if d <= 15.0 or t - J.phaseAt > c.carArriveMs then
-                ncall("TASK_VEHICLE_TEMP_ACTION", J.drv, J.veh, 27, 12000)
-                ncall("SET_VEHICLE_HANDBRAKE", J.veh, true)
-                ncall("SET_VEHICLE_DOOR_OPEN", J.veh, 2, false, false)   -- pintu belakang
-                ncall("SET_VEHICLE_DOOR_OPEN", J.veh, 3, false, false)
-                for i, p in ipairs(J.peds) do
-                    if exists(p) then
-                        ncall("CLEAR_PED_TASKS", p)
-                        ncall("TASK_ENTER_VEHICLE", p, J.veh, 9000, i, 1.0, 1, 0)   -- kursi belakang 1 & 2
-                    end
-                end
-                J.phase, J.phaseAt = "boarding", t
-                notify("~b~[Polsek] Mobil polisi tiba. Pelaku dinaikkan ke mobil...")
-            end
-            return
-        end
-        -- 4) pelaku naik (kalau macet, dimasukkan paksa)
-        if J.phase == "boarding" then
-            local all = true
-            for _, p in ipairs(J.peds) do
-                if exists(p) and not truthy(ncall("IS_PED_IN_VEHICLE", p, J.veh, false)) then all = false end
-            end
-            if all or t - J.phaseAt > c.carBoardMs then
-                for i, p in ipairs(J.peds) do
-                    if exists(p) and not truthy(ncall("IS_PED_IN_VEHICLE", p, J.veh, false)) then
-                        ncall("SET_PED_INTO_VEHICLE", p, J.veh, i)
-                    end
-                end
-                ncall("SET_VEHICLE_DOOR_SHUT", J.veh, 2, false)
-                ncall("SET_VEHICLE_DOOR_SHUT", J.veh, 3, false)
-                ncall("SET_VEHICLE_HANDBRAKE", J.veh, false)
-                ncall("TASK_VEHICLE_DRIVE_WANDER", J.drv, J.veh, c.carSpeed, c.carDriveMode)
-                ncall("SET_PED_KEEP_TASK", J.drv, true)
-                J.phase, J.phaseAt = "leaving", t
-                notify("~g~[Polsek] Pelaku dibawa ke Polsek untuk dibuatkan BAP.")
-            end
-            return
-        end
-        -- 5) mobil pergi; dihilangkan kalau sudah jauh dari pemain
-        if J.phase == "leaving" then
-            local elapsed = t - J.phaseAt
-            local me = ped()
-            local far = me and distToEntity(me, J.veh) > c.carFarDist
-            if (elapsed > c.carLeaveMinMs and far) or elapsed > c.carLeaveMaxMs then
-                P.pdhArrestCleanup(J)
-                J.done = true
-            end
-        end
-    end
-    function P.pdhArrestTick()
-        local D = P.pdh
-        if #D.arrests == 0 then return end
-        local t = now()
-        if t < (D.arrestAt or 0) then return end
-        D.arrestAt = t + 500
-        for i = #D.arrests, 1, -1 do
-            local J = D.arrests[i]
-            P.pdhArrestStep(J, t)
-            if J.done then table.remove(D.arrests, i) end
-        end
-    end
-    ----------------------------------------------------------------
-    -- TAWURAN DI TITIK PATROLI (acak) -- harus dibubarkan
-    ----------------------------------------------------------------
-    function P.pdhPickTawSpot(px, py, used)
-        local c = P.pdh.cfg
-        local cands = {}
-        for _, sp in ipairs(c.tawuranSpots or {}) do
-            if not used[sp] then
-                local d = math.sqrt((sp.x - px) ^ 2 + (sp.y - py) ^ 2)
-                if d >= c.tawuranSpotMin and d <= c.tawuranSpotMax then cands[#cands + 1] = sp end
-            end
-        end
-        if #cands == 0 then return nil end
-        return cands[math.random(#cands)]
-    end
-    function P.pdhTawKill(pt)
-        local T = pt and pt.taw
-        if not T then return end
-        for _, p in ipairs(T.peds or {}) do killEntity(p) end
-        T.peds, T.phase = {}, "done"
-        hideBlip("pdhTawArea")
-    end
-    -- Titik dilewati / patroli dibatalkan: warga berhenti berkelahi & berjalan pergi
-    function P.pdhTawAbandon(pt)
-        local T = pt and pt.taw
-        if not T or T.phase ~= "onscene" then return end
-        T.phase = "done"
-        P.pdhRelease(T.peds)
-        T.peds = {}
-        hideBlip("pdhTawArea")
-    end
-    -- lawan tiap warga: kubu A (paruh pertama) vs kubu B (paruh kedua)
-    function P.pdhTawOpp(T, i)
-        local n = #T.peds
-        local half = math.floor(n / 2)
-        local o = T.peds[((i - 1 + half) % n) + 1]
-        if o and o ~= T.peds[i] and exists(o) then return o end
-        for _, q in ipairs(T.peds) do
-            if q ~= T.peds[i] and exists(q) then return q end
-        end
-        return nil
-    end
-    function P.pdhTawFightStart(T)
-        for _, p in ipairs(T.peds) do
-            ncall("SET_ENTITY_INVINCIBLE", p, true)
-            ncall("SET_PED_DIES_WHEN_INJURED", p, false)
-            ncall("SET_PED_COMBAT_ATTRIBUTES", p, 46, true)
-            ncall("SET_PED_COMBAT_ATTRIBUTES", p, 5, true)
-            ncall("SET_PED_FLEE_ATTRIBUTES", p, 0, false)
-        end
-        for i, p in ipairs(T.peds) do
-            local o = P.pdhTawOpp(T, i)
-            if o then ncall("TASK_COMBAT_PED", p, o, 0, 16) end
-        end
-        pcall(P.live.requestBackup, "scene", nil, nil, nil, ped())   -- JISUNG PATCH: unit bantuan
-        T.fightAt = now() + P.pdh.cfg.fightCheckMs
-    end
-    function P.pdhTawFightTick()
-        local pat = P.pdh.patrol
-        if not pat then return end
-        local pt = pat.pts[pat.idx]
-        local T = pt and pt.taw
-        if not T or T.phase ~= "onscene" then return end
-        local t = now()
-        if t < (T.fightAt or 0) then return end
-        T.fightAt = t + P.pdh.cfg.fightCheckMs
-        for i, p in ipairs(T.peds) do
-            if exists(p) then
-                local hp = ncall("GET_ENTITY_HEALTH", p)
-                if type(hp) == "number" and hp < 150 then ncall("SET_ENTITY_HEALTH", p, 200, 0) end
-                local o = P.pdhTawOpp(T, i)
-                if o and not truthy(ncall("IS_PED_RAGDOLL", p)) and not truthy(ncall("IS_PED_IN_COMBAT", p, o)) then
-                    ncall("TASK_COMBAT_PED", p, o, 0, 16)
-                end
-            end
-        end
-    end
-    -- Titik patroli yang bertanda tawuran: warga muncul begitu pemain mendekat
-    function P.pdhTawuranTick(pedEntity)
-        local D = P.pdh
-        local pat = D.patrol
-        if not pat then return end
-        local pt = pat.pts[pat.idx]
-        if not pt or not pt.tawuran then return end
-        if pt.taw and pt.taw.phase == "spawn" then
-            ncall("REQUEST_COLLISION_AT_COORD", pt.x, pt.y, pt.z)
-        end
-        if pt.taw or D.spawn then return end
-        local px, py = getCoords(pedEntity)
-        if not px then return end
-        local dx, dy = px - pt.x, py - pt.y
-        if math.sqrt(dx * dx + dy * dy) > D.cfg.tawuranSpawnDist then return end
-        ncall("REQUEST_COLLISION_AT_COORD", pt.x, pt.y, pt.z)   -- supaya warga tidak jatuh menembus tanah
-        pt.taw = { phase = "spawn", peds = {} }
-        if not P.pdhBeginSpawn("taw", pt.x, pt.y, pt.z, math.random() * 360.0) then
-            pt.taw, pt.tawuran = nil, false
-            return
-        end
-        D.spawn.pt = pt
-    end
-    function P.pdhSpawnTaw(job)
-        local pt = job.pt
-        local T = pt and pt.taw
-        if not T then return end
-        local n = #job.pedHashes
-        local half = math.floor(n / 2)
-        local peds = {}
-        for i = 1, n do
-            local side = (i <= half) and -1 or 1
-            local j    = (i <= half) and i or (i - half)
-            local grp  = (side == -1) and half or (n - half)
-            local ox   = side * (1.6 + math.random() * 0.8)
-            local oy   = (j - (grp + 1) / 2) * 1.5 + (math.random() - 0.5) * 0.6
-            local x, y = offsetXY(job.x, job.y, job.h, ox, oy)
-            local p = P.pdhMakePed(job.pedHashes[i], x, y, job.z, (job.h + side * 90.0) % 360.0, nil)
-            if p then peds[#peds + 1] = p end
-        end
-        if #peds < 2 then
-            for _, p in ipairs(peds) do killEntity(p) end
-            pt.taw, pt.tawuran = nil, false
-            notify("~y~[Patroli] Titik ini tampak aman.")
-            return
-        end
-        T.peds, T.phase = peds, "onscene"
-        P.pdhTawFightStart(T)
-        -- blip titik patroli jadi merah berkedip + area di peta
-        local b = ensureBlip("pdhPatrolBlip", pt.x, pt.y, pt.z, 1, 1, "Titik Patroli")
-        if b then
-            ncall("SET_BLIP_FLASHES", b, true)
-            ncall("SET_BLIP_ROUTE", b, true)
-        end
-        local a = ensureAreaBlip("pdhTawArea", pt.x, pt.y, pt.z, P.pdh.cfg.tawuranArea, 1)
-        if a then ncall("SET_BLIP_FLASHES", a, true) end
-        P.dispatchBeep()
-        notify("~r~[Patroli] Terlihat kerumunan besar TAWURAN di " .. pt.name .. "! (" .. #peds .. " orang)")
-        notify("~r~[Patroli] Dekati titik merah dan bubarkan.")
-    end
-    function P.pdhDoBubarkan(pt)
-        startTask("Membubarkan tawuran...", 6000, function()
-            local pat = P.pdh.patrol
-            local T = pt.taw
-            if not pat or pat.pts[pat.idx] ~= pt or not T or T.phase ~= "onscene" then return end
-            local me = ped()
-            for _, p in ipairs(T.peds) do
-                if exists(p) then
-                    ncall("CLEAR_PED_TASKS", p)
-                    ncall("SET_ENTITY_INVINCIBLE", p, false)
-                    ncall("SET_PED_COMBAT_ATTRIBUTES", p, 46, false)
-                    ncall("SET_PED_FLEE_ATTRIBUTES", p, 0, true)
-                    ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", p, false)
-                    ncall("TASK_SMART_FLEE_PED", p, me, 150.0, -1, false, false)
-                    ncall("SET_PED_KEEP_TASK", p, true)
-                end
-            end
-            P.pdh.leave[#P.pdh.leave + 1] = { peds = T.peds, at = now() }
-            T.peds, T.phase = {}, "done"
-            hideBlip("pdhTawArea")
-            P.pdh.stats.tawuran = P.pdh.stats.tawuran + 1
-            notify("~g~[Patroli] Tawuran dibubarkan, massa berhamburan. Situasi kondusif.")
-            P.pdhNextPoint(true)
-        end)
-    end
-    function P.pdhUpdateSpawn()
-        local job = P.pdh.spawn
-        if not job then return end
-        local owner
-        if job.kind == "kas" then
-            owner = P.pdh.kas
-        elseif job.kind == "taw" then
-            local pat = P.pdh.patrol
-            owner = (job.pt and pat and pat.pts[pat.idx] == job.pt) and job.pt.taw or nil
-        else
-            owner = P.pdh.spkt
-        end
-        if not owner then
-            for _, hs in ipairs(job.hashes) do ncall("SET_MODEL_AS_NO_LONGER_NEEDED", hs) end
-            P.pdh.spawn = nil
-            return
-        end
-        local loaded = true
-        for _, hs in ipairs(job.hashes) do
-            ncall("REQUEST_MODEL", hs)
-            if not truthy(ncall("HAS_MODEL_LOADED", hs)) then loaded = false end
-        end
-        if not loaded then
-            if now() - job.reqAt > P.pdh.cfg.modelTimeout then
-                notify("~r~[PDH] Model warga gagal dimuat, dibatalkan.")
-                P.pdh.spawn = nil
-                if job.kind == "kas" then
-                    P.pdh.kas = nil
-                elseif job.kind == "taw" then
-                    if job.pt then job.pt.taw, job.pt.tawuran = nil, false end
-                else
-                    P.pdh.spkt = nil
-                end
-            end
-            return
-        end
-        P.pdh.spawn = nil
-        if job.kind == "kas" then
-            P.pdhSpawnKas(job)
-        elseif job.kind == "taw" then
-            P.pdhSpawnTaw(job)
-        else
-            P.pdhSpawnWarga(job)
-        end
-        for _, hs in ipairs(job.hashes) do ncall("SET_MODEL_AS_NO_LONGER_NEEDED", hs) end
-    end
-    -- Warga berjalan pergi, lalu dihilangkan kalau sudah jauh
-    function P.pdhRelease(list)
-        local peds = {}
-        for _, p in ipairs(list or {}) do
-            if p and exists(p) then
-                ncall("CLEAR_PED_TASKS", p)
-                ncall("SET_ENTITY_INVINCIBLE", p, false)
-                ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", p, false)
-                ncall("TASK_WANDER_STANDARD", p, 10.0, 10)
-                ncall("SET_PED_KEEP_TASK", p, true)
-                peds[#peds + 1] = p
-            end
-        end
-        if #peds > 0 then P.pdh.leave[#P.pdh.leave + 1] = { peds = peds, at = now() } end
-    end
-    function P.pdhLeaveTick()
-        local D = P.pdh
-        if #D.leave == 0 then return end
-        local t = now()
-        if t < D.leaveAt then return end
-        D.leaveAt = t + 500
-        local me = ped()
-        for i = #D.leave, 1, -1 do
-            local j = D.leave[i]
-            local el = t - j.at
-            local alive, far = false, false
-            for _, p in ipairs(j.peds) do
-                if exists(p) then
-                    alive = true
-                    if el > 6000 and me and distToEntity(me, p) > 70.0 then far = true end
-                end
-            end
-            if (not alive) or far or el > 45000 then
-                for _, p in ipairs(j.peds) do killEntity(p) end
-                table.remove(D.leave, i)
-            end
-        end
-    end
-    ----------------------------------------------------------------
-    -- 1. PATROLI DIALOGIS
-    ----------------------------------------------------------------
-    function P.pdhPatrolBlip()
-        local pat = P.pdh.patrol
-        if not pat then return end
-        local pt = pat.pts[pat.idx]
-        if not pt then return end
-        local b = ensureBlip("pdhPatrolBlip", pt.x, pt.y, pt.z, 1, 5, "Titik Patroli")
-        if b then
-            ncall("SET_BLIP_FLASHES", b, false)
-            ncall("SET_BLIP_ROUTE", b, true)
-        end
-        hideBlip("pdhTawArea")
-    end
-    function P.pdhStartPatrol(pedEntity)
-        if P.pdh.patrol then return end
-        local px, py, pz = getCoords(pedEntity)
-        if not px then return end
-        local c = P.pdh.cfg
-        local pts = {}
-        local base = math.random() * 2 * math.pi
-        local si = math.random(#P.pdh.SPOTS)
-        for i = 1, c.patrolPoints do
-            local ang  = base + (i - 1) * (2 * math.pi / c.patrolPoints) + (math.random() - 0.5) * 0.6
-            local dist = c.patrolMin + math.random() * (c.patrolMax - c.patrolMin)
-            local spot = P.pdh.SPOTS[((si + i - 2) % #P.pdh.SPOTS) + 1]
-            pts[i] = { x = px + math.cos(ang) * dist, y = py + math.sin(ang) * dist, z = pz,
-                       name = spot[1], msg = spot[2], tawuran = (math.random() < c.tawuranChance) }
-        end
-        -- titik bertanda tawuran dipindah ke lokasi sepi (kolong jembatan, dll.)
-        local used = {}
-        for _, pt in ipairs(pts) do
-            if pt.tawuran then
-                local sp = P.pdhPickTawSpot(px, py, used)
-                if sp then
-                    used[sp] = true
-                    pt.x, pt.y, pt.z, pt.name = sp.x, sp.y, sp.z, sp.name
-                elseif c.tawuranNeedSpot then
-                    pt.tawuran = false
-                end
-            end
-        end
-        P.pdh.patrol = { pts = pts, idx = 1, visited = 0 }
-        P.pdhPatrolBlip()
-        notify("~b~[Patroli] Patroli dialogis dimulai: " .. #pts .. " titik. Ikuti tanda di peta.")
-    end
-    function P.pdhEndPatrol(cancelled)
-        local pat = P.pdh.patrol
-        if pat then
-            for _, pt in ipairs(pat.pts) do P.pdhTawAbandon(pt) end
-        end
-        hideBlip("pdhPatrolBlip")
-        hideBlip("pdhTawArea")
-        P.pdh.patrol = nil
-        if cancelled then notify("~y~[Patroli] Patroli dibatalkan.") end
-    end
-    function P.pdhNextPoint(visited)
-        local pat = P.pdh.patrol
-        if not pat then return end
-        P.pdhTawAbandon(pat.pts[pat.idx])   -- titik dilewati: tawuran (kalau ada) ditinggalkan
-        if visited then pat.visited = pat.visited + 1 end
-        pat.idx = pat.idx + 1
-        if pat.idx > #pat.pts then
-            if pat.visited > 0 then
-                P.pdh.stats.patroli = P.pdh.stats.patroli + 1
-                notify("~g~[Patroli] Patroli selesai: " .. pat.visited .. " titik disambangi. Situasi aman dan kondusif.")
-                P.pdhEndPatrol(false)
-            else
-                P.pdhEndPatrol(true)
-            end
-            return
-        end
-        P.pdhPatrolBlip()
-        notify("~b~[Patroli] Lanjut ke titik berikutnya: " .. pat.pts[pat.idx].name .. ".")
-    end
-    function P.pdhDoSambang(pt)
-        startTask("Sambang warga: " .. pt.name, 5500, function()
-            local pat = P.pdh.patrol
-            if not pat or pat.pts[pat.idx] ~= pt then return end
-            local mx, my = getCoords(ped())
-            if mx and math.sqrt((mx - pt.x) ^ 2 + (my - pt.y) ^ 2) > P.pdh.cfg.patrolReach * 2 then
-                notify("~y~[Patroli] Kamu meninggalkan titik, sambang dibatalkan. Berhenti lagi di titik kuning.")
-                return
-            end
-            notify("~b~[Binmas] " .. pt.msg)
-            P.pdhNextPoint(true)
-        end, P.cfg.clip)
-    end
-    ----------------------------------------------------------------
-    -- 2. PELAYANAN SPKT
-    ----------------------------------------------------------------
-    function P.pdhRepBusy(rep)
-        local D = P.pdh
-        if rep.vehicle and D.theft then return true end
-        if rep.task == "cari" and D.find then return true end
-        if rep.task == "jual" and D.dealer then return true end
-        return false
-    end
-    -- Warga pelapor muncul di koordinat & heading tetap (P.pdh.cfg.spktPos).
-    function P.pdhCallWarga(pedEntity)
-        if P.pdh.spkt or P.pdh.spawn then return false end
-        local pos = P.pdh.cfg.spktPos
-        local pool = {}
-        for _, r in ipairs(P.pdh.REPORTS) do
-            if not P.pdhRepBusy(r) then pool[#pool + 1] = r end
-        end
-        if #pool == 0 then return false end
-        local rep = pool[math.random(#pool)]
-        local h = pos.h or 0.0
-        P.pdh.spkt = { phase = "spawn", rep = rep, done = {}, mistakes = 0,
-                       vinfo = rep.vehicle and P.pdhTheftRoll() or nil }
-        if not P.pdhBeginSpawn("spkt", pos.x, pos.y, pos.z, h) then
-            P.pdh.spkt = nil
-            notify("~r~[SPKT] Model warga tidak ditemukan.")
-            return false
-        end
-        return true
-    end
-    -- Warga pelapor datang otomatis ke loket SPKT (tidak ada menu panggil warga)
-    function P.pdhSpktAutoTick(pedEntity)
-        local D = P.pdh
-        local c = D.cfg
-        if not c.spktAuto or P.pdhMode() ~= "pdh" then return end
-        if D.spkt or D.spawn then return end
-        local avail = false
-        for _, r in ipairs(D.REPORTS) do
-            if not P.pdhRepBusy(r) then avail = true break end
-        end
-        if not avail then return end
-        local t = now()
-        if (D.spktNextAt or 0) == 0 then
-            D.spktNextAt = t + c.spktAutoMinMs + math.random() * (c.spktAutoMaxMs - c.spktAutoMinMs)
-            return
-        end
-        if t < D.spktNextAt then return end
-        local px, py, pz = getCoords(pedEntity)
-        if not px then return end
-        local pos = c.spktPos
-        if dist3(px, py, pz, pos.x, pos.y, pos.z) > c.spktSpawnDist then
-            if not D.spktWaiting then
-                D.spktWaiting = true
-                notify("~b~[SPKT] Ada warga pelapor menunggu di loket SPKT Polsek.")
-            end
-            if not D.spktBlipOn then
-                D.spktBlipOn = true
-                ensureBlip("pdhSpktBlip", pos.x, pos.y, pos.z, 1, 3, "Warga Pelapor SPKT")
-            end
-            return
-        end
-        D.spktWaiting = false
-        if D.spktBlipOn then
-            D.spktBlipOn = false
-            hideBlip("pdhSpktBlip")
-        end
-        D.spktNextAt = 0
-        P.pdhCallWarga(pedEntity)
-    end
-    function P.pdhCancelSpkt()
-        local S = P.pdh.spkt
-        if S and S.ped then P.pdhRelease({ S.ped }) end
-        P.pdh.spkt = nil
-        notify("~y~[SPKT] Layanan dibatalkan.")
-    end
-    function P.pdhDecideSpkt(kind)
-        local S = P.pdh.spkt
-        if not S then return end
-        if kind ~= S.rep.kind then
-            S.mistakes = S.mistakes + 1
-            if S.rep.kind == "kehilangan" then
-                notify("~r~[SPKT] Kehilangan barang/dokumen bukan tindak pidana: cukup STTLK, bukan Laporan Polisi.")
-            else
-                notify("~r~[SPKT] Ada unsur pidana (pencurian/penipuan/narkoba): wajib dibuatkan Laporan Polisi, bukan STTLK.")
-            end
-            return
-        end
-        startTask("Mencetak & menandatangani surat...", 3000, function()
-            local cur = P.pdh.spkt
-            if not cur then return end
-            local no = P.pdhDocNo(kind == "kehilangan" and "STTLK" or "LP/B")
-            P.pdh.stats.spkt = P.pdh.stats.spkt + 1
-            notify("~g~[SPKT] " .. no .. " diterbitkan. Salah pilih jenis layanan: " .. cur.mistakes .. "x.")
-            if cur.ped then P.pdhRelease({ cur.ped }) end
-            P.pdh.spkt = nil
-            -- laporan kendaraan hilang -> tugas lacak dimulai
-            if cur.vinfo then
-                if not P.pdhTheftStart(ped(), cur.vinfo) then
-                    notify("~y~[SPKT] Lokasi kendaraan belum bisa dilacak, coba lagi nanti.")
-                end
-            end
-            -- laporan kehilangan barang / penjual narkoba -> tugas lanjutan dimulai
-            if cur.rep.task then
-                if not P.pdhFollowStart(cur.rep, ped()) then
-                    notify("~y~[SPKT] Lokasi tugas lanjutan belum bisa ditentukan, coba lagi nanti.")
-                end
-            end
-        end, P.cfg.clip)
-    end
-    function P.pdhRowsSpkt(pedEntity)
-        local D = P.pdh
-        local S = D.spkt
-        local rows = {}
-        if not S then
-            rows[#rows + 1] = { label = "(belum ada warga pelapor di loket)", disabled = true, act = function() end }
-            rows[#rows + 1] = { label = "Kembali", act = function() P.pdhBack() end }
-            return rows, "PELAYANAN SPKT"
-        end
-        if S.phase ~= "present" or not exists(S.ped) then
-            rows[#rows + 1] = { label = "Warga sedang datang...", disabled = true, act = function() end }
-            rows[#rows + 1] = { label = "Batalkan Layanan", act = function()
-                P.pdhCancelSpkt()
-                P.pdhBack()
-            end }
-            return rows, "PELAYANAN SPKT"
-        end
-        local near = distToEntity(pedEntity, S.ped) <= D.cfg.wargaDist
-        local farMsg = "Dekati warga pelapor (< " .. D.cfg.wargaDist .. " m)."
-        local Dn = S.done
-        rows[#rows + 1] = stepRow("1. Terima & dengar laporan", Dn.listen, near, farMsg, function()
-            startTask("Mendengarkan laporan warga...", 4000, function()
-                Dn.listen = true
-                notify("~y~[SPKT] Pelapor: " .. S.rep.t .. ".")
-                if S.vinfo then
-                    notify("~y~[SPKT] Jenis: " .. S.vinfo.vm.label .. ", warna " .. S.vinfo.col[1])
-                    notify("~y~[SPKT] Plat nomor: " .. S.vinfo.shown)
-                end
-                if S.rep.task == "cari" then
-                    notify("~y~[SPKT] Barang hilang: " .. S.rep.item .. ". Setelah laporan selesai, kamu ditugaskan mencarinya.")
-                elseif S.rep.task == "jual" then
-                    notify("~y~[SPKT] Setelah laporan selesai, kamu ditugaskan menyelidiki lokasi yang dilaporkan.")
-                end
-                P.ui.open = true
-                gotoScreen("pdh_spkt")
-            end, P.cfg.clip)
-        end)
-        rows[#rows + 1] = stepRow("2. Periksa identitas (KTP)", Dn.ident, near and Dn.listen,
-            near and "Dengarkan laporan dulu." or farMsg, function()
-            startTask("Memeriksa identitas pelapor...", 3000, function()
-                Dn.ident = true
-                notify("~y~[SPKT] Identitas pelapor sesuai KTP dan dicatat di buku register.")
-                P.ui.open = true
-                gotoScreen("pdh_spkt")
-            end, P.cfg.clip)
-        end)
-        rows[#rows + 1] = stepRow("3. Catat kronologi kejadian", Dn.kron, near and Dn.ident,
-            near and "Periksa identitas dulu." or farMsg, function()
-            startTask("Mencatat kronologi kejadian...", 5000, function()
-                Dn.kron = true
-                notify("~y~[SPKT] Kronologi dicatat. Tentukan jenis layanan: surat kehilangan atau laporan polisi.")
-                P.ui.open = true
-                gotoScreen("pdh_spkt")
-            end, P.cfg.clip)
-        end)
-        local ready = Dn.listen and Dn.ident and Dn.kron
-        rows[#rows + 1] = { label = "4a. Surat Kehilangan (STTLK)", disabled = not ready, act = function()
-            if not ready then notify("~y~[SPKT] Selesaikan langkah 1-3 dulu.") return end
-            P.pdhDecideSpkt("kehilangan")
-        end }
-        rows[#rows + 1] = { label = "4b. Laporan Polisi (LP)", disabled = not ready, act = function()
-            if not ready then notify("~y~[SPKT] Selesaikan langkah 1-3 dulu.") return end
-            P.pdhDecideSpkt("pidana")
-        end }
-        rows[#rows + 1] = { label = "Batalkan Layanan", act = function()
-            P.pdhCancelSpkt()
-            P.pdhBack()
-        end }
-        return rows, "SPKT: LAPORAN WARGA"
-    end
-    ----------------------------------------------------------------
-    -- 3. GANGGUAN KAMTIBMAS (keributan warga)
-    ----------------------------------------------------------------
-    -- Laporan keributan dari dispatch: lokasi dipilih di jalan (jauh dari pemain), langsung muncul
-    -- di peta (blip merah berkedip + area + GPS). Warga baru dibuat saat pemain sudah dekat.
-    function P.pdhStartKasDispatch(pedEntity)
-        local D = P.pdh
-        if D.kas then return false end
-        local px, py, pz = getCoords(pedEntity)
-        if not px then return false end
-        local x, y, z, h = P.pickDispatchSpot(pedEntity, px, py, pz, D.cfg.dispatchMin, D.cfg.dispatchMax)
-        if not x then
-            -- cadangan terakhir: titik acak di sekitar pemain
-            local ang = math.random() * 2 * math.pi
-            x, y, z, h = px + math.cos(ang) * D.cfg.dispatchMin, py + math.sin(ang) * D.cfg.dispatchMin, pz,
-                math.random() * 360.0
-        end
-        local ty = D.KAS_TYPES[math.random(#D.KAS_TYPES)]
-        D.kas = { phase = "dispatch", x = x, y = y, z = z, h = h, ty = ty, done = {}, mistakes = 0 }
-        D.pending = false
-        P.trace("keributan: notif")
-        P.dispatchBeep()
-        notify("~r~[Dispatch] Laporan keributan warga sekitar " .. fmtDist(dist3(px, py, pz, x, y, z))
-            .. " dari posisimu. Lokasi ditandai di peta, GPS aktif.")
-        return true
-    end
-    -- Pemain sudah dekat lokasi laporan -> warga dibuat & mulai berkelahi
-    function P.pdhKasDispatchTick(pedEntity)
-        local D = P.pdh
-        local K = D.kas
-        if not K or K.phase ~= "dispatch" then return end
-        local px, py = getCoords(pedEntity)
-        if not px then return end
-        if math.sqrt((px - K.x) ^ 2 + (py - K.y) ^ 2) > D.cfg.kasSpawnDist then return end
-        ncall("REQUEST_COLLISION_AT_COORD", K.x, K.y, K.z)   -- supaya warga tidak jatuh menembus tanah
-        if D.spawn then return end
-        K.phase = "spawn"
-        if not P.pdhBeginSpawn("kas", K.x, K.y, K.z, K.h) then
-            D.kas = nil
-            notify("~r~[Kamtibmas] Model warga tidak ditemukan.")
-        end
-    end
-    function P.pdhCancelKas()
-        local K = P.pdh.kas
-        if K and K.peds then P.pdhRelease(K.peds) end
-        P.pdh.kas = nil
-        notify("~y~[Kamtibmas] Penanganan dibatalkan.")
-    end
-    function P.pdhDecideKas(key)
-        local K = P.pdh.kas
-        if not K then return end
-        if key ~= K.ty.right then
-            K.mistakes = K.mistakes + 1
-            notify("~r~[Kamtibmas] Keputusan kurang tepat. Pertimbangkan: " .. K.ty.stmt)
-            return
-        end
-        local label, ms = "Memediasi kedua pihak...", 4500
-        if key == "amankan" then
-            label, ms = "Memborgol pelaku...", 5000
-            ncall("REQUEST_ANIM_DICT", P.pdh.cfg.cuffDict)
-        elseif key == "teguran" then
-            label, ms = "Memberi teguran & membubarkan...", 3000
-        end
-        startTask(label, ms, function()
-            local cur = P.pdh.kas
-            if not cur then return end
-            if key == "amankan" then
-                P.pdhStartArrest(cur)
-                notify("~g~[Kamtibmas] Pelaku diborgol. Tunggu mobil polisi datang menjemput ke Polsek.")
-            elseif key == "mediasi" then
-                P.pdhRelease(cur.peds)
-                notify("~g~[Kamtibmas] Kedua pihak berdamai, dibuat surat kesepakatan damai.")
-            else
-                P.pdhRelease(cur.peds)
-                notify("~g~[Kamtibmas] Warga ditegur dan dibubarkan. Situasi kondusif.")
-            end
-            P.pdh.stats.kamtibmas = P.pdh.stats.kamtibmas + 1
-            notify("~g~[Kamtibmas] Penanganan selesai. Keputusan salah: " .. cur.mistakes .. "x.")
-            P.pdh.kas = nil
-        end, (key ~= "amankan") and P.cfg.clip or nil, (key == "amankan") and P.pdh.cfg.cuffCopAnim or nil)
-    end
-    function P.pdhRowsKas(pedEntity)
-        local D = P.pdh
-        local K = D.kas
-        local rows = {}
-        if not K then
-            -- tidak ada simulasi: keributan datang acak lewat laporan dispatch
-            rows[#rows + 1] = { label = "(belum ada laporan keributan)", disabled = true, act = function() end }
-            rows[#rows + 1] = { label = "Kembali", act = function() P.pdhBack() end }
-            return rows, "GANGGUAN KAMTIBMAS"
-        end
-        if K.phase ~= "onscene" then
-            rows[#rows + 1] = { label = "Menuju lokasi (GPS aktif di peta)", disabled = true, act = function() end }
-            rows[#rows + 1] = { label = "Batalkan Penanganan", act = function()
-                P.pdhCancelKas()
-                P.pdhBack()
-            end }
-            return rows, "KAMTIBMAS"
-        end
-        local qx, qy, qz = getCoords(pedEntity)
-        local d = qx and dist3(qx, qy, qz, K.x, K.y, K.z) or 9999.0
-        local atSite = d <= D.cfg.workDist
-        local farMsg = "Kamu harus berada di lokasi (radius " .. D.cfg.workDist .. " m)."
-        local Dn = K.done
-        rows[#rows + 1] = stepRow("1. Hentikan keributan", Dn.secure, atSite, farMsg, function()
-            startTask("Menghentikan keributan...", 4000, function()
-                Dn.secure = true
-                if P.pdh.kas == K then P.pdhCalmKas(K) end
-                notify("~g~[Kamtibmas] Keributan terhenti, kedua pihak mulai tenang.")
-                P.ui.open = true
-                gotoScreen("pdh_kasus")
-            end)
-        end)
-        rows[#rows + 1] = stepRow("2. Periksa kondisi pihak", Dn.check, atSite and Dn.secure,
-            atSite and "Hentikan keributan dulu." or farMsg, function()
-            startTask("Memeriksa kondisi kedua pihak...", 4000, function()
-                Dn.check = true
-                notify("~y~[Kamtibmas] " .. K.ty.cond)
-                P.ui.open = true
-                gotoScreen("pdh_kasus")
-            end, "CODE_HUMAN_MEDIC_KNEEL")
-        end)
-        rows[#rows + 1] = stepRow("3. Ambil keterangan pihak", Dn.stmt, atSite and Dn.secure,
-            atSite and "Hentikan keributan dulu." or farMsg, function()
-            startTask("Meminta keterangan kedua pihak...", 6000, function()
-                Dn.stmt = true
-                notify("~y~[Kamtibmas] " .. K.ty.stmt)
-                P.ui.open = true
-                gotoScreen("pdh_kasus")
-            end, P.cfg.clip)
-        end)
-        local ready = Dn.secure and Dn.check and Dn.stmt
-        local function decide(key)
-            return function()
-                if not ready then notify("~y~[Kamtibmas] Selesaikan langkah 1-3 dulu.") return end
-                P.pdhDecideKas(key)
-            end
-        end
-        rows[#rows + 1] = { label = "4a. Mediasi damai", disabled = not ready, act = decide("mediasi") }
-        rows[#rows + 1] = { label = "4b. Amankan ke Polsek", disabled = not ready, act = decide("amankan") }
-        rows[#rows + 1] = { label = "4c. Teguran & bubarkan", disabled = not ready, act = decide("teguran") }
-        rows[#rows + 1] = { label = "Batalkan Penanganan", act = function()
-            P.pdhCancelKas()
-            P.pdhBack()
-        end }
-        return rows, "KAMTIBMAS"
-    end
-    ----------------------------------------------------------------
-    -- KENDARAAN HILANG (CURANMOR)
-    --   1. Warga melapor kehilangan kendaraan di SPKT (jenis, warna, plat nomor).
-    --      Setelah surat kehilangan (STTLK) terbit, titik terakhir terlihat
-    --      ditandai di peta (blip merah + area pencarian + GPS).
-    --   2. Begitu kamu dekat, kendaraan muncul & blip MENGIKUTI kendaraan itu.
-    --   3. Kejar & hentikan: tabrak / ban pecah / menempel terus / terjepit
-    --      -> pelaku turun & menyerah.
-    --   4. [>] BORGOL PELAKU -> [>] AMANKAN KENDARAAN (derek datang)
-    --      -> pelaku dijemput mobil polisi ke Polsek.
-    ----------------------------------------------------------------
-    function P.pdhPickRoadPoint(px, py, pz, dmin, dmax)
-        local x, y, z, h = P.pickDispatchSpot(ped(), px, py, pz, dmin, dmax)
-        if x then return x, y, z, h end
-        -- cadangan terakhir: titik acak di sekitar pemain
-        local ang = math.random() * 2 * math.pi
-        return px + math.cos(ang) * dmin, py + math.sin(ang) * dmin, pz, math.random() * 360.0
-    end
-    -- Plat nomor gaya Indonesia, maks. 8 karakter: kode wilayah + 4 angka + 2-3 huruf.
-    -- Mengembalikan teks untuk kendaraan ("AD1234XY") & teks untuk laporan ("AD 1234 XY").
-    function P.pdhMakePlate()
-        local codes = P.pdh.THEFT_AREAS
-        local code  = codes[math.random(#codes)]
-        local nLet  = math.min(3, 8 - #code - 4)
-        local letters = ""
-        for _ = 1, nLet do
-            letters = letters .. string.char(64 + math.random(1, 26))
-        end
-        local digits = string.format("%04d", math.random(1, 9999))
-        return code .. digits .. letters, code .. " " .. digits .. " " .. letters
-    end
-    function P.pdhTheftClean(T)
-        if T.ped and exists(T.ped) then killEntity(T.ped) end
-        if T.veh and exists(T.veh) then killEntity(T.veh) end
-    end
-    function P.pdhTheftAbort(msg)
-        local T = P.pdh.theft
-        if T then P.pdhTheftClean(T) end
-        P.pdh.theft = nil
-        if msg then notify("~y~[Lacak] " .. msg) end
-    end
-    function P.pdhTheftCancel()
-        if not P.pdh.theft then return end
-        P.pdhTheftAbort("Pelacakan kendaraan dibatalkan.")
-    end
-    -- Data kendaraan yang dilaporkan hilang (jenis, warna, plat)
-    function P.pdhTheftRoll()
-        local D = P.pdh
-        local plate, shown = P.pdhMakePlate()
-        return {
-            vm = D.THEFT_VEHS[math.random(#D.THEFT_VEHS)],
-            col = D.THEFT_COLOURS[math.random(#D.THEFT_COLOURS)],
-            plate = plate, shown = shown,
-        }
-    end
-    -- info = data kendaraan dari laporan warga (P.pdhTheftRoll)
-    function P.pdhTheftStart(pedEntity, info)
-        local D = P.pdh
-        if D.theft then return false end
-        local px, py, pz = getCoords(pedEntity)
-        if not px then return false end
-        local c = D.cfg
-        local x, y, z, h = P.pdhPickRoadPoint(px, py, pz, c.theftDistMin, c.theftDistMax)
-        info = info or P.pdhTheftRoll()
-        local vm, col, plate, shown = info.vm, info.col, info.plate, info.shown
-        D.theft = {
-            phase = "dispatch", x = x, y = y, z = z, h = h,
-            vm = vm, col = col, plate = plate, shown = shown,
-            closeMs = 0, stuckMs = 0, idleMs = 0,
-        }
-        P.dispatchBeep()
-        notify("~r~[Dispatch] Tugas: lacak kendaraan hasil laporan warga.")
-        notify("~r~Jenis kendaraan: " .. vm.label .. " warna " .. col[1])
-        notify("~r~Plat nomor: " .. shown)
-        notify("~y~Terakhir terlihat sekitar " .. fmtDist(dist3(px, py, pz, x, y, z))
-            .. " dari posisimu. Lacak lewat peta, GPS aktif.")
-        return true
-    end
-    -- Kendaraan berhenti: pelaku turun (lalu menyerah di tahap berikutnya)
-    function P.pdhTheftStop(T, why)
-        local c = P.pdh.cfg
-        T.phase, T.phaseAt, T.forced = "exiting", now(), false
-        if exists(T.veh) then
-            ncall("SET_VEHICLE_ENGINE_ON", T.veh, false, true, true)
-            ncall("SET_VEHICLE_HANDBRAKE", T.veh, true)
-        end
-        if exists(T.ped) then
-            ncall("CLEAR_PED_TASKS", T.ped)
-            if exists(T.veh) and truthy(ncall("IS_PED_IN_VEHICLE", T.ped, T.veh, false)) then
-                ncall("TASK_LEAVE_VEHICLE", T.ped, T.veh, 0)
-            end
-        end
-        ncall("REQUEST_ANIM_DICT", c.handsUpDict)
-        notify("~y~[Kejar] Kendaraan target berhenti (" .. why .. "). Pelaku turun dari kendaraan.")
-    end
-    function P.pdhTheftDrive(T, speed)
-        local c = P.pdh.cfg
-        ncall("TASK_VEHICLE_DRIVE_WANDER", T.ped, T.veh, speed, c.theftDriveMode)
-        ncall("SET_PED_KEEP_TASK", T.ped, true)
-    end
-    -- Satu langkah tugas (non-blocking, tiap 250 ms): muncul -> kejar -> berhenti -> menyerah
-    function P.pdhTheftTick(pedEntity)
-        local D = P.pdh
-        local T = D.theft
-        if not T then return end
-        local t = now()
-        if t < (T.stepAt or 0) then return end
-        T.stepAt = t + 250
-        local c  = D.cfg
-        local ph = T.phase
-        local px, py, pz = getCoords(pedEntity)
-        if not px then return end
-        -- 1) laporan diterima: kendaraan baru dibuat saat kamu sudah dekat titik laporan
-        if ph == "dispatch" then
-            if math.sqrt((px - T.x) ^ 2 + (py - T.y) ^ 2) > c.theftSpawnDist then return end
-            ncall("REQUEST_COLLISION_AT_COORD", T.x, T.y, T.z)
-            T.hV = ncall("GET_HASH_KEY", T.vm.model)
-            T.hP = ncall("GET_HASH_KEY", c.theftPedModel)
-            T.phase, T.phaseAt, T.sub = "load", t, nil
-            return
-        end
-        -- 2) kendaraan & pelaku dibuat bertahap (kendaraan -> pelaku -> pengaturan -> jalan)
-        if ph == "load" then
-            if not T.sub then
-                if type(T.hV) ~= "number" or T.hV == 0 or type(T.hP) ~= "number" or T.hP == 0 then
-                    return P.pdhTheftAbort("Model kendaraan / pelaku tidak ditemukan, tugas dibatalkan.")
-                end
-                ncall("REQUEST_MODEL", T.hV)
-                ncall("REQUEST_MODEL", T.hP)
-                if not (truthy(ncall("HAS_MODEL_LOADED", T.hV)) and truthy(ncall("HAS_MODEL_LOADED", T.hP))) then
-                    if t - T.phaseAt > c.modelTimeout then
-                        return P.pdhTheftAbort("Model kendaraan gagal dimuat, tugas dibatalkan.")
-                    end
-                    return
-                end
-                ncall("REQUEST_COLLISION_AT_COORD", T.x, T.y, T.z)
-                local veh = ncall("CREATE_VEHICLE", T.hV, T.x, T.y, T.z + 1.0, T.h or 0.0, false, false, false)
-                if type(veh) ~= "number" or veh == 0 then
-                    return P.pdhTheftAbort("Gagal membuat kendaraan target, tugas dibatalkan.")
-                end
-                T.veh, T.sub = veh, 1
-                return
-            end
-            if not exists(T.veh) then return P.pdhTheftAbort("Kendaraan target hilang, tugas dibatalkan.") end
-            if T.sub == 1 then
-                ncall("SET_VEHICLE_ON_GROUND_PROPERLY", T.veh)
-                ncall("SET_ENTITY_AS_MISSION_ENTITY", T.veh, true, true)
-                ncall("SET_VEHICLE_NUMBER_PLATE_TEXT", T.veh, T.plate)
-                ncall("SET_VEHICLE_COLOURS", T.veh, T.col[2], T.col[2])
-                ncall("SET_ENTITY_LOAD_COLLISION_FLAG", T.veh, true)
-                local p = ncall("CREATE_PED_INSIDE_VEHICLE", T.veh, 4, T.hP, -1, false, false)
-                if type(p) ~= "number" or p == 0 then
-                    return P.pdhTheftAbort("Gagal membuat pelaku, tugas dibatalkan.")
-                end
-                T.ped, T.sub = p, 2
-                return
-            end
-            if not exists(T.ped) then return P.pdhTheftAbort("Pelaku hilang, tugas dibatalkan.") end
-            -- sub 2: pengaturan & mulai kabur
-            ncall("SET_ENTITY_AS_MISSION_ENTITY", T.ped, true, true)
-            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", T.ped, true)
-            ncall("SET_ENTITY_INVINCIBLE", T.ped, true)
-            ncall("SET_PED_DIES_WHEN_INJURED", T.ped, false)
-            ncall("SET_VEHICLE_ENGINE_ON", T.veh, true, true, false)
-            ncall("SET_DRIVER_ABILITY", T.ped, 0.9)
-            ncall("SET_DRIVER_AGGRESSIVENESS", T.ped, 0.6)
-            ncall("SET_MODEL_AS_NO_LONGER_NEEDED", T.hV)
-            ncall("SET_MODEL_AS_NO_LONGER_NEEDED", T.hP)
-            P.pdhTheftDrive(T, c.theftCruise)
-            T.phase, T.phaseAt = "hunt", t
-            notify("~r~[Kejar] Kendaraan target terlihat! Blip di peta mengikuti kendaraan. Kejar & hentikan!")
-            return
-        end
-        -- fase setelah kendaraan muncul: kendaraan / pelaku hilang = batal
-        if not exists(T.ped) then
-            return P.pdhTheftAbort("Pelaku hilang dari lokasi, tugas dibatalkan.")
-        end
-        -- 3) pengejaran
-        if ph == "hunt" then
-            if not exists(T.veh) then
-                return P.pdhTheftAbort("Kendaraan target hilang dari pantauan. Pelaku lolos.")
-            end
-            if t - T.phaseAt > c.theftHuntMaxMs then
-                return P.pdhTheftAbort("Waktu pengejaran habis, pelaku berhasil lolos.")
-            end
-            local vx, vy, vz = getCoords(T.veh)
-            if not vx then return end
-            ncall("REQUEST_COLLISION_AT_COORD", vx, vy, vz)
-            local d  = dist3(px, py, pz, vx, vy, vz)
-            local sp = ncall("GET_ENTITY_SPEED", T.veh)
-            if type(sp) ~= "number" then sp = 99.0 end
-            -- pelaku sadar dikejar -> kabur lebih kencang
-            if not T.alert and d <= c.theftAlertDist then
-                T.alert = true
-                ncall("SET_DRIVER_AGGRESSIVENESS", T.ped, 1.0)
-                P.pdhTheftDrive(T, c.theftFlee)
-                notify("~r~[Kejar] Pelaku sadar dikejar dan kabur! Hentikan kendaraannya.")
-            end
-            -- menempel terus di dekat kendaraan pelaku -> pelaku terdesak
-            if d <= c.theftCatchDist then
-                T.closeMs = T.closeMs + 250
-            else
-                T.closeMs = math.max(0, T.closeMs - 125)
-            end
-            -- kendaraan pelaku terjepit / berhenti saat kamu dekat
-            if sp < 1.5 and d <= 35.0 then
-                T.stuckMs = T.stuckMs + 250
-            else
-                T.stuckMs = 0
-            end
-            -- kendaraan macet di tempat jauh dari kamu -> beri perintah jalan lagi
-            if sp < 1.0 and d > 35.0 then
-                T.idleMs = T.idleMs + 250
-                if T.idleMs >= 6000 then
-                    T.idleMs = 0
-                    P.pdhTheftDrive(T, T.alert and c.theftFlee or c.theftCruise)
-                end
-            else
-                T.idleMs = 0
-            end
-            local why
-            if not truthy(ncall("IS_PED_IN_VEHICLE", T.ped, T.veh, false)) then
-                why = "pelaku terjatuh"
-            else
-                local burst = false
-                for _, w in ipairs({ 0, 1, 4, 5 }) do
-                    if truthy(ncall("IS_VEHICLE_TYRE_BURST", T.veh, w, false)) then
-                        burst = true
-                        break
-                    end
-                end
-                local eh = ncall("GET_VEHICLE_ENGINE_HEALTH", T.veh)
-                local bh = ncall("GET_ENTITY_HEALTH", T.veh)
-                if burst then
-                    why = "ban pecah"
-                elseif (type(eh) == "number" and eh < 450.0) or (type(bh) == "number" and bh > 0 and bh < 550) then
-                    why = "kendaraan rusak"
-                elseif T.closeMs >= c.theftCatchMs then
-                    why = "pelaku terdesak"
-                elseif T.stuckMs >= c.theftStuckMs then
-                    why = "pelaku terjepit"
-                end
-            end
-            if why then P.pdhTheftStop(T, why) end
-            return
-        end
-        -- 4) pelaku turun dari kendaraan lalu menyerah (tangan di atas)
-        if ph == "exiting" then
-            local el = t - T.phaseAt
-            local inVeh = exists(T.veh) and truthy(ncall("IS_PED_IN_VEHICLE", T.ped, T.veh, false))
-            if inVeh and el > 4000 and not T.forced then
-                ncall("TASK_LEAVE_VEHICLE", T.ped, T.veh, 16)   -- keluarkan paksa
-                T.forced = true
-            end
-            if el < 9000 then
-                if inVeh then return end
-                if truthy(ncall("IS_PED_RAGDOLL", T.ped)) then return end
-            end
-            ncall("REQUEST_ANIM_DICT", c.handsUpDict)
-            if not truthy(ncall("HAS_ANIM_DICT_LOADED", c.handsUpDict)) and el < 12000 then return end
-            ncall("CLEAR_PED_TASKS", T.ped)
-            ncall("TASK_PLAY_ANIM", T.ped, c.handsUpDict, c.handsUpAnim, 8.0, -8.0, -1, 49, 0.0, false, false, false)
-            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", T.ped, true)
-            T.phase, T.phaseAt = "surrender", t
-            notify("~g~[Kejar] Pelaku menyerah! Turun dari kendaraan, dekati pelaku, tekan [>] untuk memborgol.")
-            return
-        end
-    end
-    -- Blip kendaraan: sebelum terlihat = titik + area pencarian (GPS), sesudahnya mengikuti kendaraan
-    function P.pdhTheftBlipTick()
-        local D = P.pdh
-        local T = D.theft
-        if not T then
-            if D.theftBlipOn then
-                D.theftBlipOn, D.theftRoute, D.theftArea = false, false, false
-                hideBlip("pdhTheftBlip")
-                hideBlip("pdhTheftArea")
-            end
-            return
-        end
-        local t = now()
-        if t < (D.theftBlipAt or 0) then return end
-        D.theftBlipAt = t + D.cfg.theftBlipMs
-        local x, y, z
-        if T.veh and exists(T.veh) then x, y, z = getCoords(T.veh) end
-        if not x then x, y, z = T.x, T.y, T.z end
-        local b = ensureBlip("pdhTheftBlip", x, y, z, 225, 1, "Kendaraan Curian")
-        if not b then return end
-        if not D.theftBlipOn then
-            D.theftBlipOn = true
-            ncall("SET_BLIP_SCALE", b, 1.0)
-            ncall("SET_BLIP_FLASHES", b, true)
-        end
-        if T.phase == "dispatch" then
-            if not D.theftRoute then
-                D.theftRoute = true
-                ncall("SET_BLIP_ROUTE", b, true)
-            end
-            local a = ensureAreaBlip("pdhTheftArea", x, y, z, D.cfg.theftAreaR, 1)
-            if a then D.theftArea = true end
-        else
-            if D.theftRoute then
-                D.theftRoute = false
-                ncall("SET_BLIP_ROUTE", b, false)
-            end
-            if D.theftArea then
-                D.theftArea = false
-                hideBlip("pdhTheftArea")
-            end
-        end
-    end
-    -- Borgol pelaku (pelaku sudah menyerah)
-    function P.pdhTheftCuff()
-        local D = P.pdh
-        local T = D.theft
-        if not T or T.phase ~= "surrender" then return end
-        ncall("REQUEST_ANIM_DICT", D.cfg.cuffDict)
-        startTask("Memborgol pelaku...", 5000, function()
-            if D.theft ~= T or not exists(T.ped) then return end
-            P.pdhApplyCuffs({ peds = { T.ped } })
-            T.phase, T.phaseAt = "cuffed", now()
-            notify("~g~[Kejar] Pelaku diborgol. Sekarang amankan kendaraan: dekati kendaraan lalu tekan [>].")
-        end, nil, D.cfg.cuffCopAnim)
-    end
-    -- Amankan kendaraan (derek datang) + pelaku dijemput mobil polisi ke Polsek
-    function P.pdhTheftSecure()
-        local D = P.pdh
-        local T = D.theft
-        if not T or T.phase ~= "cuffed" then return end
-        startTask("Mengamankan kendaraan & membuat berita acara...", 5000, function()
-            if D.theft ~= T then return end
-            local hasVeh = exists(T.veh)
-            local hd = 0.0
-            if hasVeh then
-                local h = ncall("GET_ENTITY_HEADING", T.veh)
-                if type(h) == "number" then hd = h end
-                ncall("SET_VEHICLE_HANDBRAKE", T.veh, true)
-                ncall("SET_VEHICLE_ENGINE_ON", T.veh, false, true, true)
-                ncall("SET_VEHICLE_INDICATOR_LIGHTS", T.veh, 0, true)   -- hazard
-                ncall("SET_VEHICLE_INDICATOR_LIGHTS", T.veh, 1, true)
-                -- masuk daftar mobil sitaan -> derek datang (proses derek dijalankan seizedTick)
-                if #P.seized >= MAX_SEIZED then towSeized(table.remove(P.seized, 1)) end
-                local sz = { veh = T.veh, drv = nil, at = now(), fled = true, forced = true,
-                    phase = nil, what = "Kendaraan curian" }
-                P.seized[#P.seized + 1] = sz
-                startTow(sz)
-            end
-            if exists(T.ped) then
-                local x, y, z = getCoords(T.ped)
-                P.pdhStartArrest({ peds = { T.ped }, x = x or T.x, y = y or T.y, z = z or T.z, h = hd })
-            end
-            D.stats.curanmor = D.stats.curanmor + 1
-            D.theft = nil
-            if hasVeh then
-                notify("~g~[Kejar] Kendaraan diamankan, derek dipanggil untuk dikembalikan ke pemilik.")
-            end
-            notify("~g~[Kejar] Pelaku diborgol, tunggu mobil polisi menjemput ke Polsek.")
-            notify("~g~[Kejar] Kasus curanmor selesai. Total kendaraan diamankan: " .. D.stats.curanmor)
-        end, P.cfg.clip)
-    end
-    -- Petunjuk [>] di dekat pelaku / kendaraan. Mengembalikan true kalau tombol [>] dipakai petunjuk itu.
-    function P.pdhTheftPrompt(pedEntity, onFoot, pressed)
-        local D = P.pdh
-        local T = D.theft
-        if not T then return false end
-        local c = D.cfg
-        if T.phase == "surrender" and exists(T.ped) then
-            local d = distToEntity(pedEntity, T.ped)
-            if d > 15.0 then return false end
-            if not onFoot then
-                drawHelpText("~y~Turun dari kendaraan untuk memborgol pelaku.")
-                return false
-            end
-            if d > c.theftCuffDist then
-                drawHelpText("~y~Dekati pelaku untuk memborgol.")
-                return false
-            end
-            ncall("DISABLE_CONTROL_ACTION", 0, CTRL_NEXT, true)
-            blockPhone()
-            drawHelpText("~g~[>]~s~ BORGOL PELAKU")
-            if pressed(CTRL_NEXT) then P.pdhTheftCuff() end
-            return true
-        end
-        if T.phase == "cuffed" then
-            local hasVeh = exists(T.veh)
-            local target = hasVeh and T.veh or T.ped
-            if not exists(target) then return false end
-            local d = distToEntity(pedEntity, target)
-            if d > 20.0 then return false end
-            if not onFoot then
-                drawHelpText("~y~Turun dari kendaraan untuk mengamankan kendaraan.")
-                return false
-            end
-            if d > c.theftCarDist then
-                drawHelpText(hasVeh and "~y~Dekati kendaraan curian untuk mengamankan."
-                    or "~y~Dekati pelaku untuk menyerahkannya ke Polsek.")
-                return false
-            end
-            ncall("DISABLE_CONTROL_ACTION", 0, CTRL_NEXT, true)
-            blockPhone()
-            drawHelpText(hasVeh and "~g~[>]~s~ AMANKAN KENDARAAN" or "~g~[>]~s~ SERAHKAN PELAKU KE POLSEK")
-            if pressed(CTRL_NEXT) then P.pdhTheftSecure() end
-            return true
-        end
-        return false
-    end
-    function P.pdhRowsTheft(pedEntity)
-        local D = P.pdh
-        local T = D.theft
-        local rows = {}
-        if not T then
-            rows[#rows + 1] = { label = "(tidak ada tugas pelacakan)", disabled = true, act = function() end }
-            rows[#rows + 1] = { label = "Kembali", act = function() P.pdhBack() end }
-            return rows, "KENDARAAN HILANG"
-        end
-        local status = {
-            dispatch  = "Menuju lokasi (GPS aktif)",
-            load      = "Kendaraan terlihat",
-            hunt      = "KEJAR & hentikan!",
-            exiting   = "Pelaku turun",
-            surrender = "Borgol pelaku ([>])",
-            cuffed    = "Amankan kendaraan ([>])",
-        }
-        local function info(text)
-            return { label = text, disabled = true, act = function() end }
-        end
-        rows[#rows + 1] = info("Jenis: " .. T.vm.label .. " " .. T.col[1])
-        rows[#rows + 1] = info("Plat: " .. T.shown)
-        rows[#rows + 1] = info("Status: " .. (status[T.phase] or "-"))
-        rows[#rows + 1] = { label = "Batalkan Pelacakan", act = function()
-            P.pdhTheftCancel()
-            P.pdhBack()
-        end }
-        rows[#rows + 1] = { label = "Kembali", act = function() P.pdhBack() end }
-        return rows, "KENDARAAN HILANG"
-    end
-    ----------------------------------------------------------------
-    -- 4. TUGAS LANJUTAN SETELAH LAPORAN WARGA SELESAI
-    --   Kehilangan barang  -> lokasi di peta -> cari di titik marker -> serahkan ke Polsek
-    --   Penjual narkoba    -> lokasi di peta -> periksa terlapor -> (kabur/kejar) -> menyerah
-    --                         -> borgol -> amankan barang bukti -> dijemput mobil polisi
-    ----------------------------------------------------------------
-    function P.pdhDist2(px, py, x, y)
-        local dx, dy = px - x, py - y
-        return math.sqrt(dx * dx + dy * dy)
-    end
-    -- Pilih lokasi transaksi (kumuh / gang / kolong): salah satu dari 3 terdekat yang jaraknya >= dealDistMin
-    function P.pdhPickDealSpot(px, py)
-        local D = P.pdh
-        local c = D.cfg
-        local all, far = {}, {}
-        for _, sp in ipairs(c.dealSpots or {}) do
-            local e = { sp = sp, d = math.sqrt((sp.x - px) ^ 2 + (sp.y - py) ^ 2) }
-            if sp ~= D.lastDealSpot then all[#all + 1] = e end
-        end
-        if #all == 0 then
-            for _, sp in ipairs(c.dealSpots or {}) do
-                all[#all + 1] = { sp = sp, d = math.sqrt((sp.x - px) ^ 2 + (sp.y - py) ^ 2) }
-            end
-        end
-        if #all == 0 then return nil end
-        table.sort(all, function(a, b) return a.d < b.d end)
-        for _, e in ipairs(all) do
-            if e.d >= c.dealDistMin then far[#far + 1] = e end
-        end
-        local pool = (#far > 0) and far or all
-        local e = pool[math.random(math.min(3, #pool))]
-        D.lastDealSpot = e.sp
-        return e.sp
-    end
-    function P.pdhFollowStart(rep, pedEntity)
-        local D = P.pdh
-        local c = D.cfg
-        local px, py, pz = getCoords(pedEntity)
-        if not px then return false end
-        if rep.task == "cari" then
-            if D.find then return false end
-            local x, y, z, h = P.pdhPickRoadPoint(px, py, pz, c.findDistMin, c.findDistMax)
-            D.find = { phase = "dispatch", x = x, y = y, z = z, h = h, item = rep.item or "barang" }
-            notify("~b~[Dispatch] Tugas lanjutan: cari " .. D.find.item .. " milik pelapor.")
-            notify("~y~Perkiraan lokasi " .. fmtDist(dist3(px, py, pz, x, y, z)) .. " dari posisimu. GPS aktif di peta.")
-            return true
-        elseif rep.task == "jual" then
-            if D.dealer then return false end
-            local sp = P.pdhPickDealSpot(px, py)
-            if not sp then return false end
-            D.dealer = { phase = "dispatch", x = sp.x, y = sp.y, z = sp.z, h = sp.h or math.random() * 360.0,
-                         name = sp.name or "gang" }
-            P.dispatchBeep()
-            notify("~r~[Dispatch] Tugas lanjutan: transaksi narkoba dilaporkan di " .. D.dealer.name .. ".")
-            notify("~y~Lokasi " .. fmtDist(dist3(px, py, pz, sp.x, sp.y, sp.z)) .. " dari posisimu. GPS aktif di peta.")
-            return true
-        end
-        return false
-    end
-    function P.pdhFindCancel()
-        if not P.pdh.find then return end
-        P.pdh.find = nil
-        notify("~y~[Cari] Pencarian barang dibatalkan.")
-    end
-    function P.pdhDealAbort(msg)
-        local Z = P.pdh.dealer
-        if Z and Z.ped and exists(Z.ped) then killEntity(Z.ped) end
-        if Z and Z.buyer and not Z.buyerGone and exists(Z.buyer) then killEntity(Z.buyer) end
-        P.pdh.dealer = nil
-        if msg then notify("~y~[Selidik] " .. msg) end
-    end
-    function P.pdhDealSurrender(Z)
-        local c = P.pdh.cfg
-        ncall("CLEAR_PED_TASKS", Z.ped)
-        ncall("TASK_PLAY_ANIM", Z.ped, c.handsUpDict, c.handsUpAnim, 8.0, -8.0, -1, 49, 0.0, false, false, false)
-        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", Z.ped, true)
-        Z.phase, Z.phaseAt = "surrender", now()
-        notify("~g~[Selidik] Terlapor menyerah! Dekati & tekan [>] untuk memborgol.")
-    end
-    function P.pdhFindTick(px, py, pz)
-        local D = P.pdh
-        local F = D.find
-        if not F then return end
-        if F.phase == "dispatch" then
-            if P.pdhDist2(px, py, F.x, F.y) <= D.cfg.findNearDist then
-                F.phase = "search"
-                notify("~b~[Cari] Sudah dekat. Cari marker biru di sekitar, lalu tekan [>] di titiknya.")
-            end
-        elseif F.phase == "return" then
-            if dist3(px, py, pz, DUTY_LOCATION.x, DUTY_LOCATION.y, DUTY_LOCATION.z) <= D.cfg.findHandoverDist then
-                D.stats.barang = D.stats.barang + 1
-                D.find = nil
-                notify("~g~[Cari] " .. F.item .. " diserahkan ke SPKT untuk dikembalikan ke pemilik.")
-                notify("~g~[Cari] Tugas selesai. Total barang ditemukan: " .. D.stats.barang)
-            end
-        end
-    end
-    -- TODONG: true kalau pemain memegang senjata api & mengarahkannya ke `target`
-    -- cukup lama (aimHoldMs) dalam jarak aimDist dan ada garis pandang. `store` = tabel penyimpan timer.
-    function P.pdhAimHold(store, target, px, py, pz)
-        local c = P.pdh.cfg
-        if not c.aimSurrender or not target or not exists(target) then
-            if store then store.aimAt = nil end
-            return false
-        end
-        local me = ped()
-        local tx, ty, tz = getCoords(target)
-        local aimed = false
-        if tx and dist3(px, py, pz, tx, ty, tz) <= c.aimDist
-            and truthy(ncall("IS_PED_ARMED", me, 4)) then
-            local pid = ncall("PLAYER_ID")
-            if truthy(ncall("IS_PLAYER_FREE_AIMING_AT_ENTITY", pid, target))
-                or truthy(ncall("IS_PLAYER_TARGETTING_ENTITY", pid, target)) then
-                -- kalau native LOS tidak tersedia (nil), anggap ada garis pandang
-                local los = ncall("HAS_ENTITY_CLEAR_LOS_TO_ENTITY", me, target, 17)
-                aimed = (los == nil) or truthy(los)
-            end
-        end
-        if not aimed then
-            store.aimAt = nil
-            return false
-        end
-        local t = now()
-        store.aimAt = store.aimAt or t
-        return (t - store.aimAt) >= c.aimHoldMs
-    end
-    function P.pdhDealTick(px, py, pz)
-        local D = P.pdh
-        local Z = D.dealer
-        if not Z then return end
-        local c = D.cfg
-        local t = now()
-        local ph = Z.phase
-        -- 1) menuju lokasi laporan
-        if ph == "dispatch" then
-            if P.pdhDist2(px, py, Z.x, Z.y) > c.dealSpawnDist then return end
-            ncall("REQUEST_COLLISION_AT_COORD", Z.x, Z.y, Z.z)
-            Z.hP = ncall("GET_HASH_KEY", c.dealPedModel)
-            Z.hB = ncall("GET_HASH_KEY", D.PEDS[math.random(#D.PEDS)])
-            Z.phase, Z.phaseAt = "load", t
-            return
-        end
-        -- 2) terlapor dibuat saat kamu sudah dekat
-        if ph == "load" then
-            if type(Z.hP) ~= "number" or Z.hP == 0 then
-                return P.pdhDealAbort("Model terlapor tidak ditemukan, tugas dibatalkan.")
-            end
-            local hB = (type(Z.hB) == "number" and Z.hB ~= 0) and Z.hB or Z.hP
-            ncall("REQUEST_MODEL", Z.hP)
-            ncall("REQUEST_MODEL", hB)
-            if not (truthy(ncall("HAS_MODEL_LOADED", Z.hP)) and truthy(ncall("HAS_MODEL_LOADED", hB))) then
-                if t - Z.phaseAt > c.modelTimeout then
-                    return P.pdhDealAbort("Model terlapor gagal dimuat, tugas dibatalkan.")
-                end
-                return
-            end
-            ncall("REQUEST_COLLISION_AT_COORD", Z.x, Z.y, Z.z)
-            ncall("REQUEST_ANIM_DICT", c.dealAnimDict)
-            -- penjual & pembeli berhadapan (transaksi); animasi diputar begitu dict siap
-            local p = P.pdhMakePed(Z.hP, Z.x, Z.y, Z.z, Z.h or 0.0, nil)
-            local bx, by = offsetXY(Z.x, Z.y, Z.h or 0.0, 0.0, 1.2)
-            local b = p and P.pdhMakePed(hB, bx, by, Z.z, ((Z.h or 0.0) + 180.0) % 360.0, nil) or nil
-            ncall("SET_MODEL_AS_NO_LONGER_NEEDED", Z.hP)
-            ncall("SET_MODEL_AS_NO_LONGER_NEEDED", hB)
-            if not p then return P.pdhDealAbort("Gagal membuat terlapor, tugas dibatalkan.") end
-            Z.ped, Z.buyer, Z.phase, Z.phaseAt = p, b, "onscene", t
-            notify("~r~[Selidik] Tampak dua orang sedang transaksi mencurigakan di " .. (Z.name or "lokasi")
-                .. ". Dekati, tekan [>] untuk memeriksa.")
-            return
-        end
-        if not exists(Z.ped) then
-            return P.pdhDealAbort("Terlapor hilang, tugas dibatalkan.")
-        end
-        if truthy(ncall("IS_PED_DEAD_OR_DYING", Z.ped, true)) then
-            return P.pdhDealAbort("Terlapor tidak bisa diproses, tugas dibatalkan.")
-        end
-        -- 2b) adegan transaksi: penjual & pembeli serah-terima; pembeli kabur kalau polisi mendekat
-        if ph == "onscene" then
-            if not Z.animOn then
-                ncall("REQUEST_ANIM_DICT", c.dealAnimDict)
-                if truthy(ncall("HAS_ANIM_DICT_LOADED", c.dealAnimDict)) then
-                    ncall("TASK_PLAY_ANIM", Z.ped, c.dealAnimDict, c.dealAnimA, 8.0, -8.0, -1, 1, 0.0, false, false, false)
-                    if Z.buyer and exists(Z.buyer) then
-                        ncall("TASK_PLAY_ANIM", Z.buyer, c.dealAnimDict, c.dealAnimB, 8.0, -8.0, -1, 1, 0.0, false, false, false)
-                    end
-                    Z.animOn = true
-                elseif t - Z.phaseAt > 8000 then
-                    Z.animOn = true   -- dict gagal dimuat: penjual berdiri saja
-                    ncall("TASK_START_SCENARIO_IN_PLACE", Z.ped, c.idle, 0, true)
-                end
-            end
-            if Z.buyer and not Z.buyerGone and exists(Z.buyer) then
-                local bx, by, bz = getCoords(Z.buyer)
-                if bx and dist3(px, py, pz, bx, by, bz) <= c.dealBuyerFleeDist then
-                    Z.buyerGone = true
-                    ncall("CLEAR_PED_TASKS", Z.buyer)
-                    ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", Z.buyer, false)
-                    ncall("TASK_SMART_FLEE_PED", Z.buyer, ped(), 150.0, -1, false, false)
-                    ncall("SET_PED_KEEP_TASK", Z.buyer, true)
-                    D.leave[#D.leave + 1] = { peds = { Z.buyer }, at = t }
-                    ncall("CLEAR_PED_TASKS", Z.ped)
-                    ncall("TASK_START_SCENARIO_IN_PLACE", Z.ped, c.idle, 0, true)
-                    notify("~y~[Selidik] Pembeli kabur melihat polisi. Penjual masih di lokasi, dekati & tekan [>].")
-                end
-            end
-            return
-        end
-        -- 3) terlapor kabur: dikejar sampai tersusul / kehabisan tenaga -> menyerah
-        if ph == "flee" then
-            local x, y, z = getCoords(Z.ped)
-            local d = x and dist3(px, py, pz, x, y, z) or 0.0
-            local el = t - Z.phaseAt
-            if d > c.dealLostDist then
-                return P.pdhDealAbort("Terlapor lolos, tugas gagal.")
-            end
-            local aimed = P.pdhAimHold(Z, Z.ped, px, py, pz)
-            if d <= c.dealCatchDist or el >= c.dealFleeMs or aimed then
-                ncall("REQUEST_ANIM_DICT", c.handsUpDict)
-                if not truthy(ncall("HAS_ANIM_DICT_LOADED", c.handsUpDict)) and el < c.dealFleeMs + 3000 then
-                    return
-                end
-                P.pdhDealSurrender(Z)
-                if aimed then
-                    notify("~g~[Selidik] Terlapor ditodong dan langsung tunduk, tangan di atas!")
-                end
-            end
-        end
-    end
-    function P.pdhFollowTick(pedEntity)
-        local D = P.pdh
-        if not (D.find or D.dealer) then return end
-        local t = now()
-        if t < (D.followAt or 0) then return end
-        D.followAt = t + 250
-        local px, py, pz = getCoords(pedEntity)
-        if not px then return end
-        P.pdhFindTick(px, py, pz)
-        P.pdhDealTick(px, py, pz)
-    end
-    -- Blip tugas lanjutan: GPS + area saat menuju lokasi, blip mengikuti terlapor setelah muncul
-    function P.pdhFollowBlipTick()
-        local D = P.pdh
-        local t = now()
-        if t < (D.followBlipAt or 0) then return end
-        D.followBlipAt = t + 500
-        local c = D.cfg
-        local F = D.find
-        if not F then
-            if D.findBlipOn then
-                D.findBlipOn = false
-                hideBlip("pdhFindBlip")
-                hideBlip("pdhFindArea")
-            end
-        else
-            local x, y, z = F.x, F.y, F.z
-            if F.phase == "return" then x, y, z = DUTY_LOCATION.x, DUTY_LOCATION.y, DUTY_LOCATION.z end
-            local b = ensureBlip("pdhFindBlip", x, y, z, 1, 3, "Barang Hilang")
-            if b then
-                if not D.findBlipOn then
-                    D.findBlipOn = true
-                    ncall("SET_BLIP_SCALE", b, 1.0)
-                    ncall("SET_BLIP_FLASHES", b, true)
-                end
-                local route = (F.phase == "dispatch" or F.phase == "return")
-                if route and F.routeFor ~= F.phase then
-                    F.routeFor = F.phase
-                    ncall("SET_BLIP_ROUTE", b, true)
-                elseif (not route) and F.routeFor then
-                    F.routeFor = nil
-                    ncall("SET_BLIP_ROUTE", b, false)
-                end
-                if F.phase == "dispatch" then
-                    ensureAreaBlip("pdhFindArea", x, y, z, c.findAreaR, 3)
-                else
-                    hideBlip("pdhFindArea")
-                end
-            end
-        end
-        local Z = D.dealer
-        if not Z then
-            if D.dealBlipOn then
-                D.dealBlipOn = false
-                hideBlip("pdhDealBlip")
-                hideBlip("pdhDealArea")
-            end
-        else
-            local x, y, z = Z.x, Z.y, Z.z
-            if Z.ped and exists(Z.ped) then
-                local ex, ey, ez = getCoords(Z.ped)
-                if ex then x, y, z = ex, ey, ez end
-            end
-            local b = ensureBlip("pdhDealBlip", x, y, z, 1, 1, "Laporan Warga: Narkoba")
-            if b then
-                if not D.dealBlipOn then
-                    D.dealBlipOn = true
-                    ncall("SET_BLIP_SCALE", b, 1.0)
-                    ncall("SET_BLIP_FLASHES", b, true)
-                end
-                local route = (Z.phase == "dispatch")
-                if route and not Z.routeOn then
-                    Z.routeOn = true
-                    ncall("SET_BLIP_ROUTE", b, true)
-                elseif (not route) and Z.routeOn then
-                    Z.routeOn = false
-                    ncall("SET_BLIP_ROUTE", b, false)
-                end
-                if Z.phase == "dispatch" or Z.phase == "load" then
-                    ensureAreaBlip("pdhDealArea", Z.x, Z.y, Z.z, c.dealAreaR, 1)
-                else
-                    hideBlip("pdhDealArea")
-                end
-            end
-        end
-    end
-    -- Petunjuk [>] tugas lanjutan. Mengembalikan true kalau tombol [>] dipakai petunjuk itu.
-    function P.pdhFollowPrompt(pedEntity, onFoot, pressed)
-        local D = P.pdh
-        local c = D.cfg
-        local px, py, pz = getCoords(pedEntity)
-        if not px then return false end
-        -- cari barang hilang
-        local F = D.find
-        if F and F.phase == "search" then
-            local d2 = P.pdhDist2(px, py, F.x, F.y)
-            if d2 <= 80.0 then
-                local mz = (d2 <= 40.0) and (pz - 1.0) or (F.z - 1.0)
-                ncall("DRAW_MARKER", MARKER_TYPE, F.x, F.y, mz,
-                    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.2, 1.2, 1.0,
-                    0, 120, 255, 150, false, false, 2, false, nil, nil, false)
-            end
-            if d2 <= c.findReach + 6.0 then
-                if not onFoot then
-                    drawHelpText("~y~Turun dari kendaraan untuk mencari barang.")
-                    return false
-                end
-                if d2 > c.findReach then
-                    drawHelpText("~y~Dekati marker biru untuk mencari barang.")
-                    return false
-                end
-                ncall("DISABLE_CONTROL_ACTION", 0, CTRL_NEXT, true)
-                blockPhone()
-                drawHelpText("~g~[>]~s~ CARI " .. string.upper(F.item))
-                if pressed(CTRL_NEXT) then
-                    startTask("Mencari " .. F.item .. " di sekitar lokasi...", c.findSearchMs, function()
-                        if D.find ~= F then return end
-                        F.phase = "return"
-                        notify("~g~[Cari] " .. F.item .. " ditemukan! Bawa kembali ke Polsek (GPS aktif) untuk diserahkan.")
-                    end)
-                end
-                return true
-            end
-            return false
-        end
-        -- penjual narkoba
-        local Z = D.dealer
-        if Z and Z.ped and exists(Z.ped) then
-            local ph = Z.phase
-            if ph == "onscene" or ph == "surrender" or ph == "cuffed" then
-                local d = distToEntity(pedEntity, Z.ped)
-                if d > 15.0 then return false end
-                if not onFoot then
-                    drawHelpText("~y~Turun dari kendaraan untuk menangani terlapor.")
-                    return false
-                end
-                local need = (ph == "onscene") and c.dealPromptDist or c.dealCuffDist
-                if ph == "cuffed" then need = c.dealPromptDist end
-                if d > need then
-                    drawHelpText("~y~Dekati terlapor.")
-                    return false
-                end
-                ncall("DISABLE_CONTROL_ACTION", 0, CTRL_NEXT, true)
-                blockPhone()
-                if ph == "onscene" then
-                    drawHelpText("~r~[>]~s~ PERIKSA TERLAPOR")
-                    if pressed(CTRL_NEXT) then
-                        ncall("REQUEST_ANIM_DICT", c.handsUpDict)
-                        startTask("Memeriksa & menggeledah terlapor...", 5000, function()
-                            if D.dealer ~= Z or not exists(Z.ped) then return end
-                            Z.phase, Z.phaseAt = "flee", now()
-                            if math.random() < c.dealFleeChance then
-                                ncall("CLEAR_PED_TASKS", Z.ped)
-                                ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", Z.ped, false)
-                                ncall("TASK_SMART_FLEE_PED", Z.ped, ped(), 150.0, -1, false, false)
-                                notify("~r~[Selidik] Ditemukan barang mencurigakan, terlapor KABUR! Kejar!")
-                            else
-                                Z.phaseAt = now() - c.dealFleeMs   -- langsung menyerah
-                                notify("~y~[Selidik] Ditemukan barang mencurigakan, terlapor tidak melawan.")
-                            end
-                        end)
-                    end
-                elseif ph == "surrender" then
-                    drawHelpText("~g~[>]~s~ BORGOL TERLAPOR")
-                    if pressed(CTRL_NEXT) then
-                        ncall("REQUEST_ANIM_DICT", c.cuffDict)
-                        startTask("Memborgol terlapor...", 5000, function()
-                            if D.dealer ~= Z or not exists(Z.ped) then return end
-                            P.pdhApplyCuffs({ peds = { Z.ped } })
-                            Z.phase, Z.phaseAt = "cuffed", now()
-                            notify("~g~[Selidik] Terlapor diborgol. Amankan barang bukti: tekan [>] lagi di dekat terlapor.")
-                        end, nil, c.cuffCopAnim)
-                    end
-                else
-                    drawHelpText("~g~[>]~s~ AMANKAN BARANG BUKTI")
-                    if pressed(CTRL_NEXT) then
-                        startTask("Mengamankan barang bukti & membuat berita acara...", 5000, function()
-                            if D.dealer ~= Z then return end
-                            if exists(Z.ped) then
-                                local x, y, z = getCoords(Z.ped)
-                                P.pdhStartArrest({ peds = { Z.ped }, x = x or Z.x, y = y or Z.y, z = z or Z.z, h = Z.h or 0.0 })
-                            end
-                            D.stats.narkoba = D.stats.narkoba + 1
-                            D.dealer = nil
-                            notify("~g~[Selidik] Barang bukti diamankan, terlapor menunggu mobil polisi ke Polsek.")
-                            notify("~g~[Selidik] Kasus selesai. Total penjual narkoba ditangkap: " .. D.stats.narkoba)
-                        end, P.cfg.clip)
-                    end
-                end
-                return true
-            end
-        end
-        return false
-    end
-    function P.pdhRowsTugas(pedEntity)
-        local D = P.pdh
-        local rows = {}
-        local function info(text)
-            return { label = text, disabled = true, act = function() end }
-        end
-        if not (D.find or D.dealer) then
-            rows[#rows + 1] = info("(tidak ada tugas lanjutan)")
-            rows[#rows + 1] = { label = "Kembali", act = function() P.pdhBack() end }
-            return rows, "TUGAS LAPORAN WARGA"
-        end
-        if D.find then
-            local st = { dispatch = "Menuju lokasi (GPS aktif)", search = "Cari marker biru ([>])",
-                         ["return"] = "Serahkan ke Polsek (GPS aktif)" }
-            rows[#rows + 1] = info("Cari " .. D.find.item .. ": " .. (st[D.find.phase] or "-"))
-            rows[#rows + 1] = { label = "Batalkan Pencarian Barang", act = function()
-                P.pdhFindCancel()
-                P.pdhBack()
-            end }
-        end
-        if D.dealer then
-            local st = { dispatch = "Menuju lokasi (GPS aktif)", load = "Mendekati lokasi",
-                         onscene = "Periksa terlapor ([>])", flee = "KEJAR terlapor!",
-                         surrender = "Borgol terlapor ([>])", cuffed = "Amankan barang bukti ([>])" }
-            rows[#rows + 1] = info("Penjual narkoba: " .. (st[D.dealer.phase] or "-"))
-            rows[#rows + 1] = { label = "Batalkan Penyelidikan", act = function()
-                P.pdhDealAbort("Penyelidikan dibatalkan.")
-                P.pdhBack()
-            end }
-        end
-        rows[#rows + 1] = { label = "Kembali", act = function() P.pdhBack() end }
-        return rows, "TUGAS LAPORAN WARGA"
-    end
-    ----------------------------------------------------------------
-    -- MENU UTAMA PDH
-    ----------------------------------------------------------------
-    function P.pdhRows(pedEntity, screen)
-        if screen == "pdh_spkt" then return P.pdhRowsSpkt(pedEntity) end
-        if screen == "pdh_kasus" then return P.pdhRowsKas(pedEntity) end
-        if screen == "pdh_curi" then return P.pdhRowsTheft(pedEntity) end
-        if screen == "pdh_tugas" then return P.pdhRowsTugas(pedEntity) end
-        local D = P.pdh
-        local pdl = (P.pdhMode() == "pdl")
-        local rows = {}
-        if pdl then
-            -- PDL (lapangan): patroli dialogis + gangguan kamtibmas
-            local pat = D.patrol
-            if pat then
-                rows[#rows + 1] = { label = "Patroli Dialogis", right = pat.idx .. "/" .. #pat.pts, act = function()
-                    notify("~y~[Patroli] Ikuti titik di peta, cukup berhenti di titik kuning untuk sambang warga.")
-                    P.ui.open = false
-                end }
-                rows[#rows + 1] = { label = "Lewati Titik Ini", act = function() P.pdhNextPoint(false) end }
-                rows[#rows + 1] = { label = "Batalkan Patroli", act = function() P.pdhEndPatrol(true) end }
-            else
-                rows[#rows + 1] = { label = "Mulai Patroli Dialogis", act = function()
-                    P.pdhStartPatrol(pedEntity)
-                    P.ui.open = false
-                end }
-            end
-            rows[#rows + 1] = { label = "Gangguan Kamtibmas",
-                right = D.kas and "AKTIF" or (D.pending and "PANGGILAN" or nil),
-                act = function() gotoScreen("pdh_kasus") end }
-        else
-            -- PDH (dinas harian): pelayanan SPKT
-            if D.theft then
-                rows[#rows + 1] = { label = "Lacak Kendaraan Hilang", right = "AKTIF",
-                    act = function() gotoScreen("pdh_curi") end }
-            end
-            if D.find or D.dealer then
-                rows[#rows + 1] = { label = "Tugas Laporan Warga", right = "AKTIF",
-                    act = function() gotoScreen("pdh_tugas") end }
-            end
-        end
-        for _, r in ipairs(P.ext.rows(pedEntity, pdl)) do rows[#rows + 1] = r end
-        rows[#rows + 1] = { label = "Statistik Tugas", act = function()
-            if pdl then
-                P.ext.statsNotify(true)
-                notify("~b~[Statistik PDL] Patroli: " .. D.stats.patroli .. " | Kamtibmas: " .. D.stats.kamtibmas
-                    .. " | Tawuran dibubarkan: " .. D.stats.tawuran)
-            else
-                P.ext.statsNotify(false)
-                notify("~b~[Statistik PDH] Laporan SPKT dilayani: " .. D.stats.spkt
-                    .. " | Kendaraan hilang ditemukan: " .. D.stats.curanmor
-                    .. " | Barang ditemukan: " .. D.stats.barang
-                    .. " | Penjual narkoba ditangkap: " .. D.stats.narkoba)
-            end
-        end }
-        rows[#rows + 1] = { label = "Tutup", act = function() P.ui.open = false end }
-        return rows, pdl and "MENU POLISI PDL" or "MENU POLISI PDH"
-    end
-    function P.pdhAutoTick()
-        local D = P.pdh
-        if P.pdhMode() ~= "pdl" then return end
-        if not D.cfg.autoDispatch or D.kas or D.pending or D.theft then return end
-        local t = now()
-        if D.nextAt == 0 then
-            D.nextAt = t + D.cfg.autoMinMs + math.random() * (D.cfg.autoMaxMs - D.cfg.autoMinMs)
-            return
-        end
-        if t < D.nextAt then return end
-        D.nextAt = 0
-        if not P.pdhStartKasDispatch(ped()) then
-            D.nextAt = t + 30000   -- lokasi belum ketemu, coba lagi sebentar lagi
-        end
-    end
-    function P.pdhReset()
-        local D = P.pdh
-        D.spawn, D.pending, D.nextAt = nil, false, 0
-        D.spktNextAt, D.spktWaiting, D.spktBlipOn = 0, false, false
-        hideBlip("pdhSpktBlip")
-        if D.spkt and D.spkt.ped then killEntity(D.spkt.ped) end
-        D.spkt = nil
-        if D.kas and D.kas.peds then
-            for _, p in ipairs(D.kas.peds) do killEntity(p) end
-        end
-        D.kas = nil
-        D.kasBlipFor = nil
-        hideBlip("pdhKasBlip")
-        hideBlip("pdhKasArea")
-        if D.theft then P.pdhTheftClean(D.theft) end
-        D.theft = nil
-        D.theftBlipOn, D.theftRoute, D.theftArea = false, false, false
-        hideBlip("pdhTheftBlip")
-        hideBlip("pdhTheftArea")
-        if D.dealer and D.dealer.ped then killEntity(D.dealer.ped) end
-        if D.dealer and D.dealer.buyer then killEntity(D.dealer.buyer) end
-        D.dealer, D.find = nil, nil
-        D.findBlipOn, D.dealBlipOn = false, false
-        hideBlip("pdhFindBlip")
-        hideBlip("pdhFindArea")
-        hideBlip("pdhDealBlip")
-        hideBlip("pdhDealArea")
-        for _, J in ipairs(D.arrests) do P.pdhArrestCleanup(J) end
-        D.arrests = {}
-        for _, j in ipairs(D.leave) do
-            for _, p in ipairs(j.peds) do killEntity(p) end
-        end
-        D.leave = {}
-        if D.patrol then
-            for _, pt in ipairs(D.patrol.pts) do P.pdhTawKill(pt) end
-        end
-        D.patrol = nil
-        hideBlip("pdhPatrolBlip")
-        hideBlip("pdhTawArea")
-    end
-    function P.pdhTick(pedEntity)
-        local D = P.pdh
-        P.pdhUpdateSpawn()
-        P.pdhLeaveTick()
-        P.pdhAutoTick()
-        P.pdhSpktAutoTick(pedEntity)
-        P.pdhKasFightTick()
-        P.pdhKasBlipTick()
-        P.pdhArrestTick()
-        P.pdhTawuranTick(pedEntity)
-        P.pdhTawFightTick()
-        P.pdhKasDispatchTick(pedEntity)
-        pcall(P.ext.tick, pedEntity)   -- kejar / amankan tersangka (cek identitas, razia)
-        P.pdhTheftTick(pedEntity)
-        P.pdhTheftBlipTick()
-        P.pdhFollowTick(pedEntity)
-        P.pdhFollowBlipTick()
-        -- dekat marker duty: menu duty yang dipakai, menu PDH ditutup
-        local px, py, pz = getCoords(pedEntity)
-        if px and dist3(px, py, pz, DUTY_LOCATION.x, DUTY_LOCATION.y, DUTY_LOCATION.z) <= INTERACT_DIST + 1.0 then
-            P.ui.open = false
-            return
-        end
-        if P.task then
-            blockPhone()
-            updateTask(pedEntity)
-            return
-        end
-        ncall("DISABLE_CONTROL_ACTION", 0, POLANTAS_MENU_KEY, true)
-        local function pressed(c)
-            return truthy(ncall("IS_DISABLED_CONTROL_JUST_PRESSED", 0, c))
-        end
-        if not P.ui.open then
-            local onFoot = not truthy(ncall("IS_PED_IN_ANY_VEHICLE", pedEntity, false))
-            local promptShown = false
-            -- marker menu SPKT (PDH): berdiri di marker, tekan [>] buka menu SPKT
-            if px and P.pdhMode() == "pdh" then
-                local m = D.cfg.spktMenuPos
-                local dm = dist3(px, py, pz, m.x, m.y, m.z)
-                if dm <= DRAW_DIST then
-                    ncall("DRAW_MARKER", MARKER_TYPE, m.x, m.y, m.z - 1.0,
-                        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.2, 1.2, 1.0,
-                        60, 200, 120, 150, false, false, 2, false, nil, nil, false)
-                    if onFoot and dm <= D.cfg.spktMenuDist then
-                        promptShown = true
-                        ncall("DISABLE_CONTROL_ACTION", 0, CTRL_NEXT, true)
-                        blockPhone()
-                        drawHelpText("~g~[>]~s~ MENU SPKT")
-                        if pressed(CTRL_NEXT) then
-                            P.ui.open = true
-                            P.ui.lakaDirect = true
-                            gotoScreen("pdh_spkt")
-                            return
-                        end
-                    end
-                end
-            end
-            -- titik patroli aktif: marker kuning, berhenti di titik = sambang otomatis
-            local pat = D.patrol
-            if pat and px then
-                local pt = pat.pts[pat.idx]
-                if pt then
-                    ncall("DRAW_MARKER", MARKER_TYPE, pt.x, pt.y, pt.z - 1.0,
-                        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 1.0,
-                        255, 200, 0, 150, false, false, 2, false, nil, nil, false)
-                    local dx, dy = px - pt.x, py - pt.y
-                    if math.sqrt(dx * dx + dy * dy) <= D.cfg.patrolReach then
-                        promptShown = true
-                        local taw = pt.taw
-                        if taw and taw.phase == "onscene" then
-                            -- ada tawuran: harus turun & bubarkan dengan [>]
-                            D.stopAt = nil
-                            if onFoot then
-                                ncall("DISABLE_CONTROL_ACTION", 0, CTRL_NEXT, true)
-                                blockPhone()
-                                drawHelpText("~r~[>]~s~ BUBARKAN TAWURAN")
-                                if pressed(CTRL_NEXT) then
-                                    P.pdhDoBubarkan(pt)
-                                    return
-                                end
-                            else
-                                drawHelpText("~y~Turun dari kendaraan untuk membubarkan tawuran.")
-                            end
-                        elseif pt.tawuran then
-                            D.stopAt = nil
-                            drawHelpText("~y~Memeriksa situasi sekitar...")
-                        else
-                            -- situasi aman: cukup berhenti di titik kuning, sambang jalan otomatis
-                            local ent = onFoot and pedEntity or ncall("GET_VEHICLE_PED_IS_IN", pedEntity, false)
-                            local sp = ncall("GET_ENTITY_SPEED", ent)
-                            if type(sp) == "number" and sp < 1.0 then
-                                D.stopAt = D.stopAt or now()
-                                if now() - D.stopAt >= D.cfg.patrolStopMs then
-                                    D.stopAt = nil
-                                    P.pdhDoSambang(pt)
-                                    return
-                                end
-                                drawHelpText("~y~Menyambangi warga: " .. pt.name)
-                            else
-                                D.stopAt = nil
-                                drawHelpText("~y~Berhenti di titik untuk sambang warga: " .. pt.name)
-                            end
-                        end
-                    else
-                        D.stopAt = nil
-                    end
-                end
-            end
-            -- kendaraan curian: [>] borgol pelaku / amankan kendaraan
-            if (not promptShown) and px and D.theft then
-                if P.pdhTheftPrompt(pedEntity, onFoot, pressed) then promptShown = true end
-            end
-            -- tugas lanjutan laporan warga: [>] cari barang / periksa, borgol, amankan barang bukti
-            if (not promptShown) and px and (D.find or D.dealer) then
-                if P.pdhFollowPrompt(pedEntity, onFoot, pressed) then promptShown = true end
-            end
-            -- di dekat lokasi keributan / warga pelapor: [>] buka menu kasusnya
-            if (not promptShown) and onFoot and px then
-                local target
-                local K = D.kas
-                local S = D.spkt
-                if K and K.phase == "onscene" and dist3(px, py, pz, K.x, K.y, K.z) <= D.cfg.promptDist then
-                    target = "pdh_kasus"
-                elseif S and S.phase == "present" and exists(S.ped)
-                    and distToEntity(pedEntity, S.ped) <= D.cfg.wargaDist then
-                    target = "pdh_spkt"
-                end
-                if target then
-                    promptShown = true
-                    ncall("DISABLE_CONTROL_ACTION", 0, CTRL_NEXT, true)
-                    blockPhone()
-                    drawHelpText(target == "pdh_kasus" and "~g~[>]~s~ MENU KAMTIBMAS" or "~g~[>]~s~ MENU SPKT")
-                    if pressed(CTRL_NEXT) then
-                        P.ui.open = true
-                        P.ui.lakaDirect = true
-                        gotoScreen(target)
-                        return
-                    end
-                end
-            end
-            -- jalan kaki tanpa petunjuk lain: [>] buka menu PDH
-            if onFoot and not promptShown then
-                ncall("DISABLE_CONTROL_ACTION", 0, CTRL_NEXT, true)
-                if pressed(CTRL_NEXT) then
-                    P.ui.open = true
-                    P.ui.lakaDirect = false
-                    gotoScreen("pdh_main")
-                    return
-                end
-            end
-            local tag = (P.pdhMode() == "pdl") and "PDL" or "PDH"
-            local hint = onFoot and ("[>] / F6 : Menu " .. tag) or ("F6 : Menu " .. tag)
-            if D.patrol then hint = hint .. "  [PATROLI]" end
-            if D.kas then hint = hint .. "  [KAMTIBMAS]" end
-            if D.pending then hint = hint .. "  [PANGGILAN]" end
-            if D.theft then hint = hint .. "  [LACAK]" end
-            if D.find or D.dealer then hint = hint .. "  [TUGAS]" end
-            drawTextRight(hint, 0.99, 0.955, 0.34, 255, 255, 255, 220)
-            if pressed(POLANTAS_MENU_KEY) then
-                P.ui.open = true
-                P.ui.lakaDirect = false
-                gotoScreen("pdh_main")
-            end
-            return
-        end
-        for _, c in ipairs({ CTRL_UP, CTRL_DOWN, CTRL_PREV, CTRL_NEXT, CTRL_CONFIRM, CTRL_CONFIRM2, CTRL_BACK }) do
-            ncall("DISABLE_CONTROL_ACTION", 0, c, true)
-        end
-        blockPhone()
-        local sc = P.ui.screen
-        local mode = P.pdhMode()
-        local okScreen = (sc == "pdh_main") or ((sc == "pdh_spkt" or sc == "pdh_curi" or sc == "pdh_tugas") and mode == "pdh")
-            or (sc == "pdh_kasus" and mode == "pdl")
-        if not okScreen then
-            gotoScreen("pdh_main")
-            sc = "pdh_main"
-        end
-        local rows, title = P.pdhRows(pedEntity, sc)
-        local n = #rows
-        if n == 0 then return end
-        if P.ui.cursor > n then P.ui.cursor = n end
-        if P.ui.cursor < 1 then P.ui.cursor = 1 end
-        drawList(title, rows, P.ui.cursor)
-        if pressed(POLANTAS_MENU_KEY) then
-            P.ui.open = false
-        elseif pressed(CTRL_DOWN) then
-            P.ui.cursor = (P.ui.cursor % n) + 1
-        elseif pressed(CTRL_UP) then
-            P.ui.cursor = ((P.ui.cursor - 2) % n) + 1
-        elseif pressed(CTRL_CONFIRM) or pressed(CTRL_CONFIRM2) then
-            local row = rows[P.ui.cursor]
-            if row and row.act then row.act() end
-        elseif pressed(CTRL_PREV) or pressed(CTRL_BACK) then
-            if sc == "pdh_main" then
-                P.ui.open = false
-            else
-                P.pdhBack()
-            end
-        end
-    end
-    ----------------------------------------------------------------
-    -- FITUR REALISTIS TAMBAHAN PER DIVISI (Polantas / PDH / PDL)
-    --   POLANTAS (Satlantas):
-    --     * Speed Gun (Radar)  : HUD kecepatan kendaraan di depan; "Hentikan Target Radar" -> tilang
-    --                            dengan kecepatan terukur tercatat (Ps.287(5) UU LLAJ)
-    --     * Tes Alkohol        : di menu tilang; positif = pelanggaran Ps.283 (mengemudi tidak wajar/mabuk)
-    --     * TNKB tidak sesuai  : ikut dicek saat periksa surat & kelengkapan (Ps.280)
-    --     * Gatur Lalu Lintas  : mengatur arus di persimpangan (pos gatur pagi/sore)
-    --   PDH (SPKT / Reskrim ringan):
-    --     * Cek Identitas Warga: periksa KTP + konfirmasi DPO ke Piket SPKT lewat radio;
-    --                            kalau cocok DPO: tersangka kabur (dikejar) atau menyerah -> borgol -> Polsek
-    --     * Cek Plat Nomor ERI : pajak/STNK mati, TNKB tidak sesuai, terindikasi kendaraan hilang
-    --   PDL (Sabhara / Samapta):
-    --     * Razia Geledah Warga: pat-down warga mencurigakan (Operasi Cipta Kondisi):
-    --                            miras (disita + dibina), senjata tajam (UU Darurat 12/1951),
-    --                            narkotika (UU 35/2009) -> borgol -> mobil polisi ke Polsek
-    -- Semua state ada di P.ext (tidak menambah variabel local level atas -> aman dari batas 200 local).
-    ----------------------------------------------------------------
-    P.ext = {
-        radarOn = false, radarAt = 0, radarT = nil,
-        suspect = nil,    -- { ped, kind, label } tersangka menyerah, menunggu diborgol
-        chase   = nil,    -- { ped, kind, giveUpAt, untilAt } tersangka kabur
-        buf     = nil,
-        cfg = {
-            civRadius     = 7.0,    -- jarak maks. warga yang bisa diperiksa (kalau tidak dibidik)
-            maxDist       = 8.0,    -- jarak maks. warga yang dibidik
-            useClosestPed = true,   -- false = TIDAK memakai GET_CLOSEST_PED (kalau game crash saat cek warga); warga hanya lewat bidikan
-            stayDist      = 15.0,   -- warga yang kamu tinggalkan lebih jauh dari ini -> pemeriksaan batal
-            -- Cek identitas (PDH)
-            dpoChance     = 0.08,   -- peluang identitas cocok DPO
-            dpoFleeChance = 0.45,   -- peluang tersangka DPO kabur (sisanya menyerah)
-            noKtpChance   = 0.15,   -- peluang warga tidak bawa KTP
-            -- Razia geledah (PDL)
-            mirasChance    = 0.14,
-            sajamChance    = 0.12,
-            narkobaChance  = 0.07,
-            -- ERI cek plat (PDH)
-            pajakChance   = 0.10,
-            tnkbChance    = 0.05,
-            hilangChance  = 0.04,
-            -- Kejar tersangka
-            chaseGiveUpMs = 9000,   -- setelah ini tersangka kelelahan & menyerah kalau kamu masih dalam radius giveUpDist
-            giveUpDist    = 30.0,
-            chaseLostDist = 110.0,  -- lebih jauh dari ini = tersangka lolos
-            chaseMaxMs    = 40000,
-            catchDist     = 3.5,
-            -- Polantas
-            alkoholChance = 0.12,
-            gaturMs       = 25000,
-            radarRange    = { 18.0, 38.0, 62.0 },   -- titik pemindaian radar di depanmu (m)
-        },
-        CRIMES = { "pencurian dengan pemberatan (curat)", "penipuan", "penganiayaan", "penggelapan", "pencurian kendaraan bermotor (curanmor)" },
-    }
-    -- ---------- util umum ----------
-    function P.ext.civOk(e, me)
-        if type(e) ~= "number" or e == 0 or e == me or not exists(e) then return false end
-        if not truthy(ncall("IS_ENTITY_A_PED", e)) then return false end
-        if not truthy(ncall("IS_PED_HUMAN", e)) then return false end
-        if truthy(ncall("IS_PED_A_PLAYER", e)) then return false end
-        if truthy(ncall("IS_PED_DEAD_OR_DYING", e, true)) then return false end
-        if truthy(ncall("IS_PED_IN_ANY_VEHICLE", e, false)) then return false end
-        local ty = ncall("GET_PED_TYPE", e)
-        if ty == 6 or ty == 27 or ty == 29 then return false end   -- polisi / SWAT / tentara
-        -- hanya warga acak (ambient); ped misi script lain tidak disentuh
-        local pt = ncall("GET_ENTITY_POPULATION_TYPE", e)
-        if type(pt) == "number" and (pt < 1 or pt > 5) then return false end
-        return true
-    end
-    -- Warga yang dibidik; kalau tidak ada -> warga terdekat dalam civRadius
-    function P.ext.nearestCiv(me)
-        local E = P.ext
-        local px, py, pz = getCoords(me)
-        if not px then return nil end
-        if not (native and native.alloc and native.peek and native.poke) then return nil end
-        E.buf = E.buf or native.alloc(8)
-        local pid = ncall("PLAYER_ID")
-        if pid ~= nil and truthy(ncall("IS_PLAYER_FREE_AIMING", pid)) then
-            native.poke(E.buf, "i32", 0)
-            if truthy(ncall("GET_ENTITY_PLAYER_IS_FREE_AIMING_AT", pid, E.buf)) then
-                local h = native.peek(E.buf, "i32")
-                if E.civOk(h, me) then
-                    local tx, ty, tz = getCoords(h)
-                    if tx and dist3(px, py, pz, tx, ty, tz) <= E.cfg.maxDist then return h end
-                end
-            end
-        end
-        if E.cfg.useClosestPed then
-            native.poke(E.buf, "i32", 0)
-            local ok = ncall("GET_CLOSEST_PED", px, py, pz, E.cfg.civRadius, true, true, E.buf, false, true, -1)
-            if truthy(ok) then
-                local h = native.peek(E.buf, "i32")
-                if E.civOk(h, me) then return h end
-            end
-        end
-        return nil
-    end
-    function P.ext.hold(tgt, me)
-        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", tgt, true)
-        ncall("CLEAR_PED_TASKS", tgt)
-        ncall("TASK_TURN_PED_TO_FACE_ENTITY", tgt, me, 2500)
-    end
-    function P.ext.release(tgt)
-        if tgt and exists(tgt) then
-            ncall("CLEAR_PED_TASKS", tgt)
-            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", tgt, false)
-            if not truthy(ncall("IS_PED_DEAD_OR_DYING", tgt, true)) then
-                ncall("TASK_WANDER_STANDARD", tgt, 10.0, 10)
-            end
-        end
-    end
-    function P.ext.stillThere(tgt, me)
-        local E = P.ext
-        if (not tgt) or (not exists(tgt)) or truthy(ncall("IS_PED_DEAD_OR_DYING", tgt, true)) then
-            notify("~y~[Pemeriksaan] Warga sudah tidak ada.")
-            return false
-        end
-        if distToEntity(me, tgt) > E.cfg.stayDist then
-            notify("~y~[Pemeriksaan] Warga sudah terlalu jauh, pemeriksaan dibatalkan.")
-            E.release(tgt)
-            return false
-        end
-        return true
-    end
-    function P.ext.kindLabel(kind)
-        if kind == "dpo" then return "DPO" end
-        if kind == "sajam" then return "SAJAM" end
-        if kind == "narkoba" then return "NARKOBA" end
-        return "TERSANGKA"
-    end
-    -- tersangka menyerah (tangan di atas) -> tinggal diborgol lewat menu
-    function P.ext.surrender(tgt, me, kind)
-        local E = P.ext
-        ncall("CLEAR_PED_TASKS", tgt)
-        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", tgt, true)
-        ncall("TASK_HANDS_UP", tgt, -1, me, -1, false)
-        E.suspect = { ped = tgt, kind = kind }
-        E.chase = nil
-        notify("~g~[" .. E.kindLabel(kind) .. "] Tersangka menyerah, tangan di atas. Dekati lalu buka menu: Borgol & Amankan ke Polsek.")
-    end
-    -- ---------- borgol & jemput Polsek (memakai sistem arrest PDH/PDL yang sudah ada) ----------
-    function P.ext.arrest(me)
-        local E, D = P.ext, P.pdh
-        local S = E.suspect
-        if not S or not exists(S.ped) then
-            E.suspect = nil
-            notify("~y~[Polsek] Tidak ada tersangka yang menunggu.")
-            return
-        end
-        if distToEntity(me, S.ped) > 4.0 then
-            notify("~y~[Polsek] Dekati tersangka dulu (< 4 m).")
-            return
-        end
-        ncall("REQUEST_ANIM_DICT", D.cfg.cuffDict)
-        startTask("Memborgol tersangka...", 5000, function()
-            if E.suspect ~= S or not exists(S.ped) then return end
-            local x, y, z = getCoords(S.ped)
-            local h = ncall("GET_ENTITY_HEADING", S.ped) or 0.0
-            P.pdhStartArrest({ peds = { S.ped }, x = x or 0.0, y = y or 0.0, z = z or 0.0, h = h })
-            D.stats.diamankan = (D.stats.diamankan or 0) + 1
-            if S.kind == "dpo" then D.stats.dpo = (D.stats.dpo or 0) + 1 end
-            E.suspect = nil
-            notify("~g~[Polsek] Tersangka (" .. E.kindLabel(S.kind) .. ") diborgol. Dibuat " .. P.pdhDocNo("BAP") .. " (Berita Acara Pemeriksaan).")
-        end, nil, D.cfg.cuffCopAnim)
-    end
-    -- ---------- PDH: cek identitas (KTP) + DPO ----------
-    function P.ext.dpoFound(tgt, me)
-        local E = P.ext
-        local crime = E.CRIMES[math.random(#E.CRIMES)]
-        notify("~r~[DPO] Identitas COCOK dengan Daftar Pencarian Orang " .. P.pdhDocNo("DPO") .. " (" .. crime .. ").")
-        if math.random() < E.cfg.dpoFleeChance then
-            local t = now()
-            ncall("CLEAR_PED_TASKS", tgt)
-            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", tgt, false)
-            ncall("TASK_SMART_FLEE_PED", tgt, me, 300.0, -1, false, false)
-            ncall("SET_PED_KEEP_TASK", tgt, true)
-            E.chase = { ped = tgt, kind = "dpo", giveUpAt = t + E.cfg.chaseGiveUpMs, untilAt = t + E.cfg.chaseMaxMs }
-            notify("~r~[DPO] Tersangka KABUR! Kejar sampai dekat (< " .. E.cfg.catchDist .. " m).")
-        else
-            E.surrender(tgt, me, "dpo")
-        end
-    end
-    function P.ext.idCheck(me)
-        local E, D = P.ext, P.pdh
-        if E.suspect or E.chase then
-            notify("~y~[Identitas] Selesaikan penanganan tersangka dulu.")
-            return
-        end
-        local tgt = E.nearestCiv(me)
-        if not tgt then
-            notify("~y~[Identitas] Tidak ada warga di dekatmu. Dekati warga (< " .. E.cfg.civRadius .. " m) atau bidik dia.")
-            return
-        end
-        E.hold(tgt, me)
-        startTask("Memeriksa KTP warga...", 4500, function()
-            if not E.stillThere(tgt, me) then return end
-            startTask("Konfirmasi data DPO ke Piket SPKT (radio)...", 4000, function()
-                if not E.stillThere(tgt, me) then return end
-                D.stats.identitas = (D.stats.identitas or 0) + 1
-                local r = math.random()
-                if r < E.cfg.dpoChance then
-                    E.dpoFound(tgt, me)
-                elseif r < E.cfg.dpoChance + E.cfg.noKtpChance then
-                    notify("~y~[Identitas] Warga TIDAK membawa KTP. Data dicek lewat NIK lisan, tidak ada catatan. Diberi teguran agar membawa identitas.")
-                    E.release(tgt)
-                else
-                    notify("~g~[Identitas] KTP sesuai, tidak ada catatan DPO. Warga dipersilakan melanjutkan aktivitas.")
-                    E.release(tgt)
-                end
-            end, nil, P.cfg.radioAnim)
-        end, P.cfg.clip)
-    end
-    -- ---------- PDH: cek plat nomor lewat ERI (Electronic Registration & Identification) ----------
-    function P.ext.eri(me)
-        local E, D = P.ext, P.pdh
-        local veh = findNearbyVehicle(me)
-        if not veh then veh = findFrontVehicle(me) end
-        if not veh then
-            notify("~y~[ERI] Tidak ada kendaraan di dekat / di depanmu.")
-            return
-        end
-        local plate = ncall("GET_VEHICLE_NUMBER_PLATE_TEXT", veh)
-        plate = (type(plate) == "string" and plate ~= "") and plate or "-"
-        startTask("Cek plat " .. plate .. " lewat ERI...", 4500, function()
-            D.stats.plat = (D.stats.plat or 0) + 1
-            local c, r = E.cfg, math.random()
-            if r < c.pajakChance then
-                notify("~r~[ERI] " .. plate .. ": pajak / STNK MATI. Pengemudi diarahkan ke Samsat; kalau tetap dipakai bisa ditilang Ps.288(1).")
-            elseif r < c.pajakChance + c.tnkbChance then
-                notify("~r~[ERI] " .. plate .. ": data TNKB TIDAK sesuai STNK terdaftar (dugaan plat palsu). Laporkan ke Reskrim.")
-            elseif r < c.pajakChance + c.tnkbChance + c.hilangChance then
-                notify("~r~[ERI] " .. plate .. ": terdaftar sebagai KENDARAAN HILANG (curanmor). Koordinasi dengan Piket SPKT, jangan lepas pengemudi.")
-            else
-                notify("~g~[ERI] " .. plate .. ": terdaftar sah, pajak hidup, tidak ada catatan.")
-            end
-        end, nil, P.cfg.radioAnim)
-    end
-    -- ---------- PDL: razia geledah warga (Operasi Cipta Kondisi) ----------
-    function P.ext.search(me)
-        local E, D = P.ext, P.pdh
-        if E.suspect or E.chase then
-            notify("~y~[Razia] Selesaikan penanganan tersangka dulu.")
-            return
-        end
-        local tgt = E.nearestCiv(me)
-        if not tgt then
-            notify("~y~[Razia] Tidak ada warga di dekatmu. Dekati warga (< " .. E.cfg.civRadius .. " m) atau bidik dia.")
-            return
-        end
-        E.hold(tgt, me)
-        ncall("TASK_HANDS_UP", tgt, -1, me, -1, false)
-        startTask("Menggeledah badan (pat-down)...", 5500, function()
-            if not E.stillThere(tgt, me) then return end
-            D.stats.geledah = (D.stats.geledah or 0) + 1
-            local c, r = E.cfg, math.random()
-            if r < c.mirasChance then
-                D.stats.miras = (D.stats.miras or 0) + 1
-                notify("~y~[Razia] Ditemukan MIRAS (botol) tanpa izin. Miras disita, warga dibina dan dicatat (tindak pidana ringan).")
-                E.release(tgt)
-            elseif r < c.mirasChance + c.sajamChance then
-                D.stats.sajam = (D.stats.sajam or 0) + 1
-                notify("~r~[Razia] Ditemukan SENJATA TAJAM tanpa izin (UU Darurat No. 12/1951 Ps.2(1)). Barang bukti disita.")
-                E.surrender(tgt, me, "sajam")
-            elseif r < c.mirasChance + c.sajamChance + c.narkobaChance then
-                D.stats.narkoba_razia = (D.stats.narkoba_razia or 0) + 1
-                notify("~r~[Razia] Ditemukan paket diduga NARKOTIKA (UU No. 35/2009). Barang bukti disita.")
-                E.surrender(tgt, me, "narkoba")
-            else
-                notify("~g~[Razia] Hasil geledah BERSIH. Warga diberi imbauan dan dipersilakan pergi.")
-                E.release(tgt)
-            end
-        end, nil, { "anim@gangops@facility@servers@bodysearch@", "player_search", 1 })
-    end
-    -- ---------- POLANTAS: speed gun / radar ----------
-    function P.ext.radarTick(me)
-        local E = P.ext
-        if not E.radarOn then return end
-        local t = now()
-        if t >= E.radarAt then
-            E.radarAt = t + 250
-            E.radarT = nil
-            local px, py, pz = getCoords(me)
-            if px then
-                local h   = ncall("GET_ENTITY_HEADING", me) or 0.0
-                local own = ncall("GET_VEHICLE_PED_IS_IN", me, false)
-                for _, ahead in ipairs(E.cfg.radarRange) do
-                    local fx, fy = offsetXY(px, py, h, 0.0, ahead)
-                    local veh = ncall("GET_CLOSEST_VEHICLE", fx, fy, pz, 9.0 + ahead * 0.1, 0, 70)
-                    if type(veh) == "number" and veh ~= 0 and veh ~= own
-                        and isTrafficClass(ncall("GET_VEHICLE_CLASS", veh)) then
-                        local drv = driverOf(veh)
-                        if drv and drv ~= me and not truthy(ncall("IS_PED_DEAD_OR_DYING", drv, true)) then
-                            local sp = ncall("GET_ENTITY_SPEED", veh)
-                            E.radarT = { veh = veh, drv = drv, kmh = ((type(sp) == "number") and sp or 0.0) * 3.6, dist = ahead }
-                            break
-                        end
-                    end
-                end
-            end
-        end
-        local T = E.radarT
-        if T and exists(T.veh) then
-            if T.kmh > SPEED_LIMIT_KMH then
-                drawTextRight(string.format("RADAR  %.0f km/j  (batas %d)  MELANGGAR", T.kmh, SPEED_LIMIT_KMH), 0.99, 0.915, 0.38, 255, 70, 70, 255)
-            else
-                drawTextRight(string.format("RADAR  %.0f km/j  (batas %d)", T.kmh, SPEED_LIMIT_KMH), 0.99, 0.915, 0.38, 120, 255, 120, 255)
-            end
-        else
-            drawTextRight("RADAR  --  (arahkan ke lalu lintas)", 0.99, 0.915, 0.34, 220, 220, 220, 230)
-        end
-    end
-    function P.ext.radarStop(me)
-        local E = P.ext
-        local T = E.radarT
-        if not (T and exists(T.veh) and exists(T.drv)) then
-            notify("~y~[Radar] Belum ada target. Hadapkan diri ke lalu lintas (radar menyala).")
-            return
-        end
-        local kmh, veh = T.kmh, T.veh
-        P.stats.radar = (P.stats.radar or 0) + 1
-        actStopVehicle(veh, T.drv)
-        local rec = P.hold
-        if rec and rec.veh == veh then
-            rec.speed = kmh   -- kecepatan terukur radar, bukan kecepatan saat sudah mengerem
-            if kmh > SPEED_LIMIT_KMH then
-                rec.picked.speed = true
-                notify(string.format("~r~[Radar] Terukur %.0f km/j (batas %d km/j). Pelanggaran kecepatan tercatat.", kmh, SPEED_LIMIT_KMH))
-            else
-                notify(string.format("~g~[Radar] Terukur %.0f km/j, masih di bawah batas. Tidak ada pelanggaran kecepatan.", kmh))
-            end
-        end
-    end
-    -- ---------- POLANTAS: tes alkohol ----------
-    function P.ext.alcoholTest(rec, me)
-        local E = P.ext
-        if rec.alkohol then
-            notify("~y~[Alkohol] Pengemudi ini sudah dites.")
-            return
-        end
-        if distToEntity(me, rec.veh) > INSPECT_DIST then
-            notify("~y~[Polantas] Dekati kendaraan dulu (< " .. INSPECT_DIST .. " m).")
-            return
-        end
-        startTask("Tes alkohol (alcohol breath test)...", 4500, function()
-            if rec.released or not exists(rec.veh) then
-                notify("~y~[Alkohol] Kendaraan sudah tidak ada / dilepas.")
-                P.ui.open = true
-                gotoScreen("main")
-                return
-            end
-            P.stats.alkohol = (P.stats.alkohol or 0) + 1
-            if math.random() < E.cfg.alkoholChance then
-                rec.alkohol = "pos"
-                rec.picked.mabuk = true
-                rec.findings[#rec.findings + 1] = "mabuk"
-                notify("~r~[Alkohol] POSITIF: kadar alkohol napas melebihi ambang. Pengemudi tidak boleh melanjutkan mengemudi.")
-                notify("~y~[Alkohol] Disarankan Slip MERAH: kendaraan diamankan (Ps.283 UU LLAJ).")
-            else
-                rec.alkohol = "neg"
-                notify("~g~[Alkohol] NEGATIF. Pengemudi tidak dalam pengaruh alkohol.")
-            end
-            P.ui.open = true
-            gotoScreen("stop")
-        end, P.cfg.clip)
-    end
-    -- ---------- POLANTAS: gatur lalu lintas ----------
-    function P.ext.gatur(me)
-        if truthy(ncall("IS_PED_IN_ANY_VEHICLE", me, false)) then
-            notify("~y~[Gatur] Turun dari kendaraan dulu, lalu berdiri di tengah persimpangan.")
-            return
-        end
-        startTask("Mengatur lalu lintas (gatur)...", P.ext.cfg.gaturMs, function()
-            P.stats.gatur = (P.stats.gatur or 0) + 1
-            notify("~g~[Gatur] Arus lalu lintas lancar dan terkendali. Pos gatur selesai.")
-        end, "WORLD_HUMAN_CAR_PARK_ATTENDANT")
-    end
-    -- ---------- baris menu PDH / PDL ----------
-    function P.ext.rows(me, pdl)
-        local E = P.ext
-        local rows = {}
-        local S = E.suspect
-        if S and exists(S.ped) then
-            rows[#rows + 1] = { label = "Borgol & Amankan ke Polsek", right = E.kindLabel(S.kind),
-                act = function() E.arrest(me) end }
-        elseif E.chase then
-            rows[#rows + 1] = { label = "Tersangka kabur: KEJAR!", right = "AKTIF", act = function()
-                notify("~r~[Kejar] Kejar tersangka sampai dekat (< " .. E.cfg.catchDist .. " m).")
-                P.ui.open = false
-            end }
-        end
-        if pdl then
-            rows[#rows + 1] = { label = "Razia: Geledah Warga (Sajam/Miras)", act = function() E.search(me) end }
-        else
-            rows[#rows + 1] = { label = "Cek Identitas Warga (KTP/DPO)", act = function() E.idCheck(me) end }
-            rows[#rows + 1] = { label = "Cek Plat Nomor (ERI)", act = function() E.eri(me) end }
-        end
-        return rows
-    end
-    function P.ext.statsNotify(pdl)
-        local D = P.pdh.stats
-        if pdl then
-            notify("~b~[Razia PDL] Digeledah: " .. (D.geledah or 0) .. " | Miras: " .. (D.miras or 0)
-                .. " | Sajam: " .. (D.sajam or 0) .. " | Narkoba: " .. (D.narkoba_razia or 0)
-                .. " | Diamankan ke Polsek: " .. (D.diamankan or 0))
-        else
-            notify("~b~[Reskrim PDH] Identitas dicek: " .. (D.identitas or 0) .. " | DPO ditangkap: " .. (D.dpo or 0)
-                .. " | Plat dicek (ERI): " .. (D.plat or 0) .. " | Diamankan ke Polsek: " .. (D.diamankan or 0))
-        end
-    end
-    -- ---------- tick PDH/PDL: kejar tersangka ----------
-    function P.ext.tick(me)
-        local E = P.ext
-        local S = E.suspect
-        if S and (not exists(S.ped) or truthy(ncall("IS_PED_DEAD_OR_DYING", S.ped, true))) then
-            E.suspect = nil
-        end
-        local C = E.chase
-        if not C then return end
-        if not exists(C.ped) or truthy(ncall("IS_PED_DEAD_OR_DYING", C.ped, true)) then
-            E.chase = nil
-            return
-        end
-        local t, d = now(), distToEntity(me, C.ped)
-        if d <= E.cfg.catchDist or (t >= C.giveUpAt and d <= E.cfg.giveUpDist) then
-            E.surrender(C.ped, me, C.kind)
-        elseif d > E.cfg.chaseLostDist or t >= C.untilAt then
-            notify("~r~[Kejar] Tersangka LOLOS. Lapor via radio ke Polsek untuk pengejaran lanjutan.")
-            E.chase = nil
-        end
-    end
-    function P.ext.reset()
-        local E = P.ext
-        E.radarOn, E.radarT, E.radarAt = false, nil, 0
-        if E.suspect then E.release(E.suspect.ped) end
-        if E.chase then E.release(E.chase.ped) end
-        E.suspect, E.chase = nil, nil
-    end
-    ----------------------------------------------------------------
-    -- GARASI KANTOR POLISI: ambil / kembalikan kendaraan dinas (semua peran, hanya saat ON DUTY)
-    --   Berdiri di marker kuning garasi -> [>] -> pilih kendaraan sesuai divisi:
-    --     Polantas : motor polisi, Mazda Polisi, Triton Polisi
-    --     PDH      : Mazda Polisi, DAPC Wolf, Triton Polisi
-    --     PDL      : Triton Polisi, DAPC Wolf, Barracuda (Dalmas), Truk Polisi (angkut pasukan)
-    --   Satu kendaraan dinas per petugas. Mengembalikan = bawa kendaraan ke area garasi, lalu menu
-    --   "Kembalikan Kendaraan Dinas". Mengambil yang baru saat yang lama ada di garasi = yang lama dikembalikan.
-    --   KOORDINAT GARASI INI PERKIRAAN -- cek di game & ganti sesuai peta servermu (cfg.pos & cfg.spawns).
-    ----------------------------------------------------------------
-    P.garage = {
-        open = false, cursor = 1, veh = nil, curModel = nil, job = nil, blipAt = 0,
-        cfg = {
-            pos         = { x = 454.6, y = -1017.4, z = 28.4 },   -- marker garasi
-            spawns      = {                                        -- titik kendaraan muncul (dicoba berurutan)
-                { x = 438.4, y = -1018.3, z = 27.7, h = 90.0 },
-                { x = 441.0, y = -1024.2, z = 28.3, h = 90.0 },
-                { x = 453.5, y = -1022.2, z = 28.0, h = 90.0 },
-                { x = 450.9, y = -1016.5, z = 28.1, h = 90.0 },
-            },
-            promptDist  = 2.0,    -- jarak ke marker buat muncul petunjuk [>]
-            drawDist    = 30.0,
-            returnDist  = 40.0,   -- kendaraan harus sedekat ini ke marker buat dikembalikan
-            slotClear   = 3.5,    -- titik muncul dianggap terisi kalau ada kendaraan sedekat ini
-            modelTimeout = 6000,
-            warpIn      = true,   -- langsung duduk di kendaraan begitu muncul
-            plate       = "POLRI",
-            blipSprite  = 357,    -- ikon garasi
-            blipColour  = 5,      -- kuning
-        },
-        LIST = {
-            polantas = { { "Motor Polisi", "policeb" }, { "Mazda Polisi", "police3" }, { "Triton Polisi", "police2" } },
-            pdh      = { { "Mazda Polisi", "police3" }, { "DAPC Wolf", "police" }, { "Triton Polisi", "police2" } },
-            pdl      = { { "Triton Polisi", "police2" }, { "DAPC Wolf", "police" }, { "Barracuda (Dalmas)", "riot" }, { "Truk Polisi (Pasukan)", "barracks" } },
-        },
-    }
-    function P.garage.roleKey()
-        local m = POLICE_MODELS[state.appliedIndex or 0]
-        if m and m.polantas then return "polantas" end
-        if m and m.pdl then return "pdl" end
-        return "pdh"
-    end
-    function P.garage.nearGarage(e, maxDist)
-        local c = P.garage.cfg.pos
-        local x, y, z = getCoords(e)
-        return x ~= nil and dist3(x, y, z, c.x, c.y, c.z) <= maxDist
-    end
-    function P.garage.giveBack(me, silent)
-        local G = P.garage
-        if not (G.veh and exists(G.veh)) then
-            G.veh, G.curModel = nil, nil
-            return true
-        end
-        if truthy(ncall("IS_PED_IN_ANY_VEHICLE", me, false))
-            and ncall("GET_VEHICLE_PED_IS_IN", me, false) == G.veh then
-            if not silent then notify("~y~[Garasi] Turun dari kendaraan dinas dulu.") end
-            return false
-        end
-        if not G.nearGarage(G.veh, G.cfg.returnDist) then
-            if not silent then notify("~y~[Garasi] Bawa kendaraan dinas ke area garasi dulu untuk mengembalikannya.") end
-            return false
-        end
-        killEntity(G.veh)
-        G.veh, G.curModel = nil, nil
-        if not silent then notify("~g~[Garasi] Kendaraan dinas dikembalikan ke garasi.") end
-        return true
-    end
-    function P.garage.take(me, v)
-        local G = P.garage
-        if G.job then
-            notify("~y~[Garasi] Kendaraan sebelumnya masih disiapkan...")
-            return
-        end
-        if G.veh and exists(G.veh) then
-            if truthy(ncall("IS_PED_IN_ANY_VEHICLE", me, false)) then
-                notify("~y~[Garasi] Turun dari kendaraan dinas dulu.")
-                return
-            end
-            if not G.giveBack(me, true) then
-                -- kendaraan lama ditinggal di jalan (terlalu jauh dari garasi)
-                notify("~y~[Garasi] Kendaraan dinas sebelumnya ditinggal di luar garasi.")
-                G.veh, G.curModel = nil, nil
-            end
-        end
-        local slot
-        for _, s in ipairs(G.cfg.spawns) do
-            local near = ncall("GET_CLOSEST_VEHICLE", s.x, s.y, s.z, G.cfg.slotClear, 0, 70)
-            if not (type(near) == "number" and near ~= 0) then slot = s break end
-        end
-        if not slot then
-            notify("~y~[Garasi] Semua tempat parkir penuh. Coba lagi sebentar.")
-            return
-        end
-        local hash = ncall("GET_HASH_KEY", v[2])
-        if type(hash) ~= "number" or hash == 0 then
-            notify("~r~[Garasi] Model kendaraan tidak ditemukan: " .. v[2])
-            return
-        end
-        ncall("REQUEST_MODEL", hash)
-        G.job = { v = v, hash = hash, slot = slot, at = now() }
-        G.open = false
-        notify("~b~[Garasi] Menyiapkan " .. v[1] .. "...")
-    end
-    function P.garage.spawnStep(me)
-        local G = P.garage
-        local J = G.job
-        if not J then return end
-        ncall("REQUEST_MODEL", J.hash)
-        if not truthy(ncall("HAS_MODEL_LOADED", J.hash)) then
-            if now() - J.at > G.cfg.modelTimeout then
-                G.job = nil
-                notify("~r~[Garasi] Model kendaraan gagal dimuat: " .. J.v[2])
-            end
-            return
-        end
-        G.job = nil
-        local s = J.slot
-        local veh = ncall("CREATE_VEHICLE", J.hash, s.x, s.y, s.z + 0.5, s.h, false, false, false)
-        if type(veh) ~= "number" or veh == 0 then
-            notify("~r~[Garasi] Gagal membuat kendaraan dinas.")
-            return
-        end
-        ncall("SET_VEHICLE_ON_GROUND_PROPERLY", veh)
-        ncall("SET_ENTITY_AS_MISSION_ENTITY", veh, true, true)
-        ncall("SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER", veh, true)
-        ncall("SET_VEHICLE_NUMBER_PLATE_TEXT", veh, G.cfg.plate .. " " .. math.random(10, 99))
-        ncall("SET_VEHICLE_ENGINE_ON", veh, true, true, false)
-        ncall("SET_MODEL_AS_NO_LONGER_NEEDED", J.hash)
-        G.veh, G.curModel = veh, J.v[2]
-        if G.cfg.warpIn then ncall("SET_PED_INTO_VEHICLE", me, veh, -1) end
-        notify("~g~[Garasi] " .. J.v[1] .. " siap dipakai.")
-    end
-    function P.garage.rows(me)
-        local G = P.garage
-        local rows = {}
-        for _, v in ipairs(G.LIST[G.roleKey()]) do
-            rows[#rows + 1] = {
-                label = v[1],
-                right = (G.veh and exists(G.veh) and G.curModel == v[2]) and "DIPAKAI" or nil,
-                rightGood = true,
-                act = function() G.take(me, v) end,
-            }
-        end
-        if G.veh and exists(G.veh) then
-            rows[#rows + 1] = { label = "Kembalikan Kendaraan Dinas", act = function()
-                if G.giveBack(me) then G.open = false end
-            end }
-        end
-        rows[#rows + 1] = { label = "Tutup", act = function() G.open = false end }
-        return rows, "GARASI KANTOR POLISI"
-    end
-    -- true = frame ini dipakai garasi (menu terbuka / petunjuk [>] tampil), bagian lain tidak diproses
-    function P.garage.tick(me)
-        local G = P.garage
-        G.spawnStep(me)
-        local c = G.cfg.pos
-        local px, py, pz = getCoords(me)
-        if not px then return G.open end
-        local d = dist3(px, py, pz, c.x, c.y, c.z)
-        local t = now()
-        if t >= G.blipAt then
-            G.blipAt = t + 2000
-            ensureBlip("garageBlip", c.x, c.y, c.z, G.cfg.blipSprite, G.cfg.blipColour, "Garasi Kantor Polisi")
-        end
-        if d > G.cfg.promptDist + 6.0 then G.open = false end
-        if d <= G.cfg.drawDist then
-            ncall("DRAW_MARKER", MARKER_TYPE, c.x, c.y, c.z - 1.0,
-                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.6, 1.6, 1.0,
-                255, 190, 0, 150, false, false, 2, false, nil, nil, false)
-        end
-        local function pressed(k) return truthy(ncall("IS_DISABLED_CONTROL_JUST_PRESSED", 0, k)) end
-        if G.open then
-            for _, k in ipairs({ CTRL_UP, CTRL_DOWN, CTRL_PREV, CTRL_NEXT, CTRL_CONFIRM, CTRL_CONFIRM2, CTRL_BACK }) do
-                ncall("DISABLE_CONTROL_ACTION", 0, k, true)
-            end
-            blockPhone()
-            local rows, title = G.rows(me)
-            local n = #rows
-            if G.cursor > n then G.cursor = n end
-            if G.cursor < 1 then G.cursor = 1 end
-            drawList(title, rows, G.cursor, "Atas/Bawah  ENTER: pilih  Kiri: tutup")
-            if pressed(CTRL_DOWN) then
-                G.cursor = (G.cursor % n) + 1
-            elseif pressed(CTRL_UP) then
-                G.cursor = ((G.cursor - 2) % n) + 1
-            elseif pressed(CTRL_CONFIRM) or pressed(CTRL_CONFIRM2) then
-                local row = rows[G.cursor]
-                if row and row.act then row.act() end
-            elseif pressed(CTRL_PREV) or pressed(CTRL_BACK) or pressed(POLANTAS_MENU_KEY) then
-                G.open = false
-            end
-            return true
-        end
-        if d <= G.cfg.promptDist and not P.task and not P.ui.open
-            and not truthy(ncall("IS_PED_IN_ANY_VEHICLE", me, false)) then
-            ncall("DISABLE_CONTROL_ACTION", 0, CTRL_NEXT, true)
-            blockPhone()
-            drawHelpText("~g~[>]~s~ AMBIL KENDARAAN DINAS")
-            if pressed(CTRL_NEXT) then
-                G.open, G.cursor = true, 1
-            end
-            return true
-        end
-        return false
-    end
-    function P.garage.reset()
-        local G = P.garage
-        G.open, G.job = false, nil
-        local me = ped()
-        if G.veh and exists(G.veh) then
-            local inside = truthy(ncall("IS_PED_IN_ANY_VEHICLE", me, false))
-                and ncall("GET_VEHICLE_PED_IS_IN", me, false) == G.veh
-            if not inside then killEntity(G.veh) end   -- kalau masih dinaiki, dibiarkan di dunia
-        end
-        G.veh, G.curModel = nil, nil
-        hideBlip("garageBlip")
-    end
-    polantasReset = function()
-        if P.clipOn then ncall("CLEAR_PED_TASKS", ped()) end
-        P.clipOn = false
-        for _, sz in ipairs(P.seized) do
-            -- tugas selesai/OFF DUTY: derek yang sedang jalan dibersihkan,
-            -- mobil sitaan yang belum diderek dilepas jadi mobil parkir biasa
-            if sz.truck then
-                cleanupTow(sz)
-            elseif exists(sz.veh) then
-                ncall("FREEZE_ENTITY_POSITION", sz.veh, false)
-                ncall("SET_VEHICLE_HANDBRAKE", sz.veh, false)
-                ncall("SET_VEHICLE_INDICATOR_LIGHTS", sz.veh, 0, false)
-                ncall("SET_VEHICLE_INDICATOR_LIGHTS", sz.veh, 1, false)
-            end
-        end
-        P.seized = {}
-        for _, rec in ipairs(P.holds) do releaseRec(rec) end
-        P.holds, P.hold, P.seen = {}, nil, {}
-        P.razia = nil
-        hideBlip("raziaBlip")
-        clearProps("razia")
-        cleanupLaka()
-        if P.task then
-            if P.task.scenario or P.task.animOn then ncall("CLEAR_PED_TASKS", ped()) end
-            P.task = nil
-        end
-        P.propJobs = {}
-        P.ui.open, P.ui.screen, P.ui.cursor = false, "main", 1
-        P.lakaNextAt = 0
-        if P.live then pcall(P.live.reset) end
-        if P.pdhReset then P.pdhReset() end
-        if P.ext and P.ext.reset then pcall(P.ext.reset) end
-        if P.garage and P.garage.reset then pcall(P.garage.reset) end
-        P.processKills(true)   -- tuntaskan semua antrian pembersihan (dipakai saat OFF DUTY / script dimatikan)
-    end
-    local function isPolantasActive()
-        if not state.onDuty or state.swap then return false end
-        local m = POLICE_MODELS[state.appliedIndex or 0]
-        return m ~= nil and (m.polantas == true or m.pdh == true or m.pdl == true)
-    end
-    polantasTick = function(pedEntity)
-        if not isPolantasActive() then return end
-        do  -- JISUNG PATCH: NPC kabur / kejar / unit bantuan (semua peran)
-            local pm0 = POLICE_MODELS[state.appliedIndex or 0]
-            local okL, errL = pcall(P.live.tick, pedEntity, not (pm0 and (pm0.pdh or pm0.pdl)))
-            if not okL and errL ~= P.live.lastErr then
-                P.live.lastErr = errL
-                notify("~r~[Live] error: " .. tostring(errL))
-            end
-        end
-        -- Garasi kantor polisi (ambil kendaraan dinas): menu terbuka / petunjuk [>] -> frame ini dipakai garasi
-        do
-            local okG, usedG = pcall(P.garage.tick, pedEntity)
-            if okG and usedG then return end
-        end
-        -- Polisi PDH: fitur sendiri (patroli dialogis, SPKT, kamtibmas), tanpa tilang/razia/laka
-        local pm = POLICE_MODELS[state.appliedIndex or 0]
-        if pm and (pm.pdh or pm.pdl) then
-            updatePropJobs()
-            seizedTick()   -- proses derek (kendaraan curian yang diamankan)
-            clipboardTick(pedEntity)
-            P.pdhTick(pedEntity)
-            return
-        end
-        updatePropJobs()
-        updateHolds()
-        seizedTick()
-        raziaTick(pedEntity)
-        lakaTick(pedEntity)
-        updateSpawn()
-        autoDispatchTick(pedEntity)
-        clipboardTick(pedEntity)
-        pcall(P.ext.radarTick, pedEntity)   -- HUD speed gun
-        -- dekat marker duty: menu duty yang dipakai, menu Polantas ditutup
-        local px, py, pz = getCoords(pedEntity)
-        if px and dist3(px, py, pz, DUTY_LOCATION.x, DUTY_LOCATION.y, DUTY_LOCATION.z) <= INTERACT_DIST + 1.0 then
-            P.ui.open = false
-            return
-        end
-        if P.task then
-            blockPhone()
-            updateTask(pedEntity)
-            return
-        end
-        ncall("DISABLE_CONTROL_ACTION", 0, POLANTAS_MENU_KEY, true)
-        local function pressed(c)
-            return truthy(ncall("IS_DISABLED_CONTROL_JUST_PRESSED", 0, c))
-        end
-        if not P.ui.open then
-            -- Di samping kendaraan: tekan PANAH KANAN buat langsung menilang
-            local t = now()
-            if t >= P.nearAt then
-                P.nearAt = t + 250
-                P.nearVeh = nil
-                local v, d = findNearbyVehicle(pedEntity)
-                if v then P.nearVeh = { veh = v, drv = d } end
-            end
-            local nv = P.nearVeh
-            local onFoot = not truthy(ncall("IS_PED_IN_ANY_VEHICLE", pedEntity, false))
-            local promptShown = false
-            -- Di dekat kendaraan kecelakaan (TKP): PANAH KANAN = menu Laka Lantas
-            local lk = P.findNearLaka(pedEntity)
-            if lk then
-                promptShown = true
-                nv = nil
-                ncall("DISABLE_CONTROL_ACTION", 0, CTRL_NEXT, true)
-                blockPhone()
-                drawHelpText("~g~[>]~s~ MENU LAKA LANTAS")
-                if pressed(CTRL_NEXT) then
-                    P.ui.open = true
-                    P.ui.hideTilang = false
-                    P.ui.lakaDirect = true
-                    gotoScreen("laka")
-                    return
-                end
-            end
-            -- Di dekat mobil sitaan: PANAH KANAN = panggil derek
-            local sz = (not lk) and findNearSeized(pedEntity) or nil
-            if sz then
-                promptShown = true
-                ncall("DISABLE_CONTROL_ACTION", 0, CTRL_NEXT, true)
-                blockPhone()
-                if sz.phase then
-                    drawHelpText("~y~Derek dalam perjalanan...")
-                else
-                    drawHelpText("~g~[>]~s~ PANGGIL DEREK")
-                    if pressed(CTRL_NEXT) then
-                        startTask("Memanggil derek lewat radio...", 3500, function()
-                            for _, s in ipairs(P.seized) do
-                                if s == sz and not s.phase then
-                                    startTow(s)
-                                    notify("~b~[Derek] Derek dipanggil.")
-                                    return
-                                end
-                            end
-                        end, nil, P.cfg.radioAnim)
-                        return
-                    end
-                end
-                nv = nil
-            end
-            if nv and exists(nv.veh) and exists(nv.drv) then
-                promptShown = true
-                ncall("DISABLE_CONTROL_ACTION", 0, CTRL_NEXT, true)
-                blockPhone()   -- panah atas tidak membuka HP saat ada kendaraan untuk ditilang
-                drawHelpText("~g~[>]~s~ TILANG")
-                if pressed(CTRL_NEXT) then
-                    P.nearVeh = nil
-                    actStopVehicle(nv.veh, nv.drv)
-                    return
-                end
-            end
-            -- Tidak di dekat kendaraan (jalan kaki): PANAH KANAN buka menu Polantas selain tilang
-            if onFoot and not promptShown then
-                ncall("DISABLE_CONTROL_ACTION", 0, CTRL_NEXT, true)
-                if pressed(CTRL_NEXT) then
-                    P.ui.open = true
-                    P.ui.hideTilang = true
-                    P.ui.lakaDirect = false
-                    gotoScreen("main")
-                    return
-                end
-            end
-            local hint = onFoot and "[>] / F6 : Menu Polantas" or "F6 : Menu Polantas"
-            if P.razia then hint = hint .. "  [RAZIA]" end
-            if P.laka then hint = hint .. "  [LAKA]" end
-            drawTextRight(hint, 0.99, 0.955, 0.34, 255, 255, 255, 220)
-            if pressed(POLANTAS_MENU_KEY) then
-                P.ui.open = true
-                P.ui.hideTilang = false
-                P.ui.lakaDirect = false
-                gotoScreen("main")
-            end
-            return
-        end
-        for _, c in ipairs({ CTRL_UP, CTRL_DOWN, CTRL_PREV, CTRL_NEXT, CTRL_CONFIRM, CTRL_CONFIRM2, CTRL_BACK }) do
-            ncall("DISABLE_CONTROL_ACTION", 0, c, true)
-        end
-        blockPhone()
-        local rows, title = buildScreen(pedEntity)
-        local n = #rows
-        if n == 0 then return end
-        if P.ui.cursor > n then P.ui.cursor = n end
-        if P.ui.cursor < 1 then P.ui.cursor = 1 end
-        drawList(title, rows, P.ui.cursor)
-        if pressed(POLANTAS_MENU_KEY) then
-            P.ui.open = false
-        elseif pressed(CTRL_DOWN) then
-            P.ui.cursor = (P.ui.cursor % n) + 1
-        elseif pressed(CTRL_UP) then
-            P.ui.cursor = ((P.ui.cursor - 2) % n) + 1
-        elseif pressed(CTRL_CONFIRM) or pressed(CTRL_CONFIRM2) then
-            local row = rows[P.ui.cursor]
-            if row and row.act then row.act() end
-        elseif pressed(CTRL_PREV) or pressed(CTRL_BACK) then
-            local back = BACK_OF[P.ui.screen]
-            if P.ui.screen == "laka" and P.ui.lakaDirect then back = nil end   -- tutup menu langsung
-            if back then
-                gotoScreen(back)
-            else
-                P.ui.open = false
-            end
-        end
-    end
-    ----------------------------------------------------------------
-    -- TODONG REALISTIS (semua polisi ON DUTY: Polantas / PDH / PDL)
+    -- TODONG REALISTIS (semua polisi ON DUTY)
     ----------------------------------------------------------------
     -- Arahkan senjata api ke warga -> setelah sebentar warga bereaksi seperti di dunia nyata:
     --   * kebanyakan langsung menghadap pemain & ANGKAT TANGAN (TASK_HANDS_UP) sambil berteriak
@@ -13513,7 +7722,7 @@ local function createPolisi()
     --   * pengemudi mobil yang ditodong menginjak rem & berhenti
     -- Selama masih ditodong tangan tetap di atas; kalau senjata diturunkan/bidikan lepas lebih dari
     -- graceMs, warga menurunkan tangan dan jalan lagi. Tidak ada DELETE/REMOVE, tidak ada thread.
-    -- Hanya warga acak (ambient) yang kena: ped misi script lain (tersangka PDH, korban Laka, dll)
+    -- Hanya warga acak (ambient) yang kena: ped misi script lain (tersangka callout, dll)
     -- tidak disentuh, begitu juga polisi/SWAT/militer, pemain lain, dan warga yang membawa senjata.
     local AIM = {
         holdMs   = 350,    -- bidikan harus tertahan segini lama sebelum warga bereaksi
@@ -13531,7 +7740,6 @@ local function createPolisi()
         lastMsgAt = 0,
         lastErrAt = 0,
     }
-    P.aim = AIM
     local COP_TYPES = { [6] = true, [27] = true, [29] = true }   -- cop, swat, army
     local function aimTarget(me)
         local pid = ncall("PLAYER_ID")
@@ -13557,10 +7765,9 @@ local function createPolisi()
         -- hanya warga acak (ambient); ped misi script lain jangan disentuh
         local pt = ncall("GET_ENTITY_POPULATION_TYPE", target)
         if type(pt) == "number" and (pt < 1 or pt > 5) then return false end
-        local D = P.pdh
-        if D then
-            local Z = D.dealer
-            if Z and (Z.ped == target or Z.buyer == target) then return false end
+        -- ped milik panggilan patroli yang sedang berjalan tidak ikut "todong ambient"
+        for _, s in ipairs(C and C.sus or {}) do
+            if s.ped == target or s.victim == target then return false end
         end
         local px, py, pz = getCoords(me)
         local tx, ty, tz = getCoords(target)
@@ -13660,18 +7867,847 @@ local function createPolisi()
         end
     end
     ----------------------------------------------------------------
+    -- PATROLI & CALLOUT  (menggantikan Polantas, PDH, PDL lama)
+    --   Alur: ON DUTY -> patroli -> DISPATCH masuk -> D-pad kanan terima / kiri tolak -> menuju TKP
+    --         -> tangani tersangka (todong / siren / borgol / peringatan) -> Kode 4.
+    --   Konsep alur terinspirasi mod patroli PC; SELURUH kode di bawah ditulis sendiri
+    --   untuk Lua + native hub ini (tanpa DELETE_*, tanpa native pointer, tanpa while/WAIT).
+    --   Tombol PS4:  D-pad Kanan = terima | D-pad Kiri = tolak / batalkan | D-pad Bawah = backup | X = borgol / peringatan
+    ----------------------------------------------------------------
+    local CFG = {
+        firstCallMs  = 20000,    -- panggilan pertama setelah ON DUTY
+        minGapMs     = 45000,    -- jeda antar panggilan (acak min..max)
+        maxGapMs     = 110000,
+        offerMs      = 25000,    -- waktu menerima / menolak dispatch
+        declineGapMs = 30000,    -- jeda kalau dispatch ditolak / kedaluwarsa
+        pickMin      = 150.0,    -- lokasi dispatch dipilih 150 m .. 1600 m dari pemain
+        pickMax      = 1600.0,
+        spawnDist    = 170.0,    -- TKP baru dibuat setelah pemain sedekat ini
+        arrestDist   = 2.4,      -- jarak untuk memborgol
+        aimHoldMs    = 1200,     -- bidikan tertahan segini lama -> tersangka bisa menyerah
+        sirenSecs    = 3.0,      -- siren menyala dekat mobil tersangka segini lama -> reaksi
+        lingerMs     = 120000,   -- sisa entitas disembunyikan paling lambat segini setelah selesai
+        beep         = true,     -- nada notifikasi dispatch
+        dict         = "mp_arresting",
+    }
+
+    ---------------- DATA LOKASI (koordinat peta GTA V) ----------------
+    local LOC_SHOP = {
+        { x =   25.7, y = -1347.3, z = 29.5,  h =   0.0, name = "Strawberry" },
+        { x =  -48.5, y = -1757.5, z = 29.4,  h =  50.0, name = "Davis" },
+        { x = -707.5, y =  -914.3, z = 19.2,  h =  90.0, name = "Little Seoul" },
+        { x = 1135.8, y =  -982.3, z = 46.4,  h = 270.0, name = "Mirror Park" },
+        { x =  373.9, y =   326.9, z = 103.6, h = 250.0, name = "Vinewood" },
+        { x =-1820.5, y =   794.2, z = 138.1, h = 130.0, name = "Banham Canyon" },
+        { x =-3039.5, y =   585.0, z = 7.9,   h =  15.0, name = "Chumash" },
+        { x = 1961.1, y =  3740.7, z = 32.3,  h = 300.0, name = "Sandy Shores" },
+        { x = 1729.3, y =  6414.4, z = 35.0,  h = 240.0, name = "Paleto Bay" },
+    }
+    local LOC_GAS = {
+        { x =  265.6, y = -1260.3, z = 29.3,  h =  90.0, name = "SPBU Strawberry" },
+        { x = -724.6, y =  -935.2, z = 19.2,  h = 180.0, name = "SPBU Little Seoul" },
+        { x =  620.8, y =   269.1, z = 103.1, h =  70.0, name = "SPBU Vinewood" },
+        { x = 1208.9, y = -1402.6, z = 35.2,  h = 180.0, name = "SPBU El Burro" },
+        { x =-2096.2, y =  -320.3, z = 13.2,  h =  90.0, name = "SPBU Del Perro" },
+        { x = 2581.0, y =   362.0, z = 108.5, h = 270.0, name = "SPBU Tataviam" },
+    }
+    local LOC_ROAD = {      -- titik di jalan raya (kendaraan tersangka); h = arah hadap
+        { x =  215.8, y =  -810.0, z = 30.7,  h = 160.0, name = "Pillbox Hill" },
+        { x =  402.0, y = -1026.0, z = 29.3,  h =   0.0, name = "Mission Row" },
+        { x = 1175.0, y =  2640.0, z = 37.8,  h = 270.0, name = "Harmony" },
+        { x =-1037.0, y = -2737.0, z = 20.2,  h = 240.0, name = "Bandara LSIA" },
+        { x =  300.0, y =   180.0, z = 104.0, h =  70.0, name = "Vinewood Blvd" },
+    }
+    local LOC_GANG = {
+        { x =  126.0, y = -1930.0, z = 21.4,  h = 200.0, name = "Grove Street" },
+        { x = -197.0, y = -1703.0, z = 33.0,  h = 330.0, name = "Chamberlain Hills" },
+        { x =  -14.0, y = -1445.0, z = 30.7,  h = 180.0, name = "Forum Drive" },
+    }
+    local LOC_STREET = {
+        { x =  195.2, y =  -933.8, z = 30.7,  h =  90.0, name = "Legion Square" },
+        { x =  298.0, y =  -584.0, z = 43.3,  h = 250.0, name = "Pillbox Hill" },
+        { x =  293.0, y =   180.0, z = 104.1, h =  60.0, name = "Vinewood Blvd" },
+    }
+    local LOC_HOUSE = {
+        { x =  -14.0, y = -1445.0, z = 30.7,  h = 180.0, name = "Forum Drive" },
+        { x =  126.0, y = -1930.0, z = 21.4,  h = 200.0, name = "Grove Street" },
+        { x =-1117.0, y = -1568.0, z = 4.4,   h = 270.0, name = "Vespucci" },
+        { x = 1392.0, y =  3600.0, z = 35.0,  h = 120.0, name = "Sandy Shores" },
+    }
+    local MODELS_BAD   = { "g_m_y_ballaeast_01", "g_m_y_famca_01", "g_m_y_lost_01", "a_m_m_hillbilly_01", "g_m_y_mexgang_01" }
+    local MODELS_GANG2 = { "g_m_y_salvagoon_01", "g_m_y_korean_01", "g_m_y_strpunk_01", "g_m_y_mexgoon_01" }
+    local MODELS_CIV   = { "a_m_y_hipster_01", "a_f_y_hipster_01", "a_m_y_skater_01", "a_f_y_tourist_01", "a_m_y_busicas_01" }
+    local MODELS_CAR   = { "sultan", "bison", "emperor", "asea", "stanier", "ingot", "blista" }
+
+    -- Jenis panggilan. kind menentukan perilaku TKP (lihat sceneSpawn / sceneUpdate).
+    local CALLS = {
+        { id = "toko",    kind = "holdup",   weight = 10, code = 3, title = "Perampokan Minimarket", locs = LOC_SHOP, weapon = "WEAPON_PISTOL" },
+        { id = "spbu",    kind = "holdup",   weight = 6,  code = 3, title = "Perampokan SPBU",       locs = LOC_GAS,  weapon = "WEAPON_PISTOL" },
+        { id = "mabuk",   kind = "vehicle",  weight = 8,  code = 2, title = "Pengemudi Mabuk",       locs = LOC_ROAD, drunk = true,  flee = 0.15 },
+        { id = "ugal",    kind = "vehicle",  weight = 8,  code = 2, title = "Pengendara Ugal-ugalan", locs = LOC_ROAD, reckless = true, flee = 0.35 },
+        { id = "curian",  kind = "vehicle",  weight = 6,  code = 3, title = "Kendaraan Dicuri",      locs = LOC_ROAD, reckless = true, flee = 0.80 },
+        { id = "geng",    kind = "shootout", weight = 5,  code = 3, title = "Baku Tembak Geng",      locs = LOC_GANG, weapon = "WEAPON_PISTOL" },
+        { id = "jambret", kind = "snatch",   weight = 8,  code = 2, title = "Jambret",               locs = LOC_STREET },
+        { id = "berisik", kind = "noise",    weight = 9,  code = 2, title = "Keributan / Musik Keras", locs = LOC_HOUSE },
+    }
+
+    local function hideEntity(e)
+        if not exists(e) then return end
+        ncall("SET_ENTITY_AS_MISSION_ENTITY", e, true, true)
+        if truthy(ncall("IS_ENTITY_A_PED", e)) then
+            ncall("CLEAR_PED_TASKS_IMMEDIATELY", e)
+        elseif truthy(ncall("IS_ENTITY_A_VEHICLE", e)) then
+            ncall("SET_VEHICLE_SIREN", e, false)
+            ncall("SET_VEHICLE_FORWARD_SPEED", e, 0.0)
+        end
+        ncall("FREEZE_ENTITY_POSITION", e, true)
+        ncall("SET_ENTITY_VISIBLE", e, false, false)
+        ncall("SET_ENTITY_COLLISION", e, false, false)
+        ncall("SET_ENTITY_COORDS_NO_OFFSET", e, 0.0, 0.0, -100.0, false, false, false)
+    end
+    local function track(e)
+        if exists(e) then C.ents[#C.ents + 1] = e end
+        return e
+    end
+    local function pickModel(list) return list[math.random(#list)] end
+    local function hashOf(name)
+        local h = ncall("GET_HASH_KEY", name)
+        if type(h) == "number" and h ~= 0 then return h end
+        return nil
+    end
+    local function wantModel(name)
+        local h = hashOf(name)
+        if not h then return nil end
+        C.hashes[h] = true
+        return h
+    end
+    local function releaseModels()
+        for h in pairs(C.hashes) do ncall("SET_MODEL_AS_NO_LONGER_NEEDED", h) end
+        C.hashes = {}
+    end
+
+    ---------------- BLIP (dipakai ulang, tanpa REMOVE_BLIP) ----------------
+    local function showCallBlip(x, y, z, colour, name, route)
+        if not N.ADD_BLIP_FOR_COORD then return end
+        local b = Polisi[C.blipKey]
+        if b and N.DOES_BLIP_EXIST and not truthy(ncall("DOES_BLIP_EXIST", b)) then
+            b = nil
+            Polisi[C.blipKey] = nil
+        end
+        if not b then
+            b = ncall("ADD_BLIP_FOR_COORD", x, y, z)
+            if type(b) ~= "number" or b == 0 then return end
+            ncall("SET_BLIP_SPRITE", b, 161)
+            ncall("SET_BLIP_SCALE", b, 1.0)
+            ncall("SET_BLIP_AS_SHORT_RANGE", b, false)
+            Polisi[C.blipKey] = b
+        end
+        ncall("SET_BLIP_COORDS", b, x, y, z)
+        ncall("SET_BLIP_COLOUR", b, colour)
+        ncall("SET_BLIP_ALPHA", b, 255)
+        ncall("BEGIN_TEXT_COMMAND_SET_BLIP_NAME", "STRING")
+        ncall("ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME", name)
+        ncall("END_TEXT_COMMAND_SET_BLIP_NAME", b)
+        ncall("SET_BLIP_ROUTE", b, route and true or false)
+        if route then ncall("SET_BLIP_ROUTE_COLOUR", b, colour) end
+    end
+    local function hideCallBlip()
+        local b = Polisi[C.blipKey]
+        if b then
+            ncall("SET_BLIP_ROUTE", b, false)
+            ncall("SET_BLIP_ALPHA", b, 0)
+        end
+    end
+
+    ---------------- UI ----------------
+    local function drawTextC(text, x, y, scale, r, g, b, a)
+        ncall("SET_TEXT_FONT", 4)
+        ncall("SET_TEXT_SCALE", 0.0, scale)
+        ncall("SET_TEXT_COLOUR", r, g, b, a)
+        ncall("SET_TEXT_OUTLINE")
+        ncall("SET_TEXT_CENTRE", true)
+        ncall("BEGIN_TEXT_COMMAND_DISPLAY_TEXT", "STRING")
+        ncall("ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME", text)
+        ncall("END_TEXT_COMMAND_DISPLAY_TEXT", x, y, 0)
+    end
+    local function drawHud()
+        local s = C.stats
+        local line = string.format("PATROLI   Ditangani %d   Ditangkap %d   Tewas %d   Lolos %d",
+            s.handled, s.arrested, s.dead, s.escaped)
+        drawTextC(line, 0.5, 0.012, 0.30, 255, 255, 255, 215)
+        if C.call and (C.phase == "enroute" or C.phase == "loading" or C.phase == "scene") then
+            local tag = "KODE " .. tostring(C.call.code) .. "  " .. C.call.title .. "  -  " .. C.loc.name
+            drawTextC(tag, 0.5, 0.036, 0.32, 255, 90, 90, 230)
+        end
+    end
+    local function ctrlPressed(c)
+        return truthy(ncall("IS_DISABLED_CONTROL_JUST_PRESSED", 0, c))
+    end
+    -- Matikan aksi asli tombol yang dipakai (supaya tidak ikut: lompat/sprint saat X, roda karakter /
+    -- radio / lampu saat D-pad). Dibaca lewat IS_DISABLED_CONTROL_JUST_PRESSED.
+    local function lockCtrls(list)
+        local dpad, face = false, false
+        for _, c in ipairs(list) do
+            ncall("DISABLE_CONTROL_ACTION", 0, c, true)
+            if c >= 173 and c <= 175 then dpad = true end
+            if c == 201 then face = true end
+        end
+        if dpad then
+            ncall("DISABLE_CONTROL_ACTION", 0, 19, true)   -- roda karakter (tahan D-pad bawah)
+            ncall("DISABLE_CONTROL_ACTION", 0, 85, true)   -- radio wheel (tahan D-pad kiri)
+            ncall("DISABLE_CONTROL_ACTION", 0, 74, true)   -- lampu kendaraan (D-pad kanan)
+        end
+        if face then
+            ncall("DISABLE_CONTROL_ACTION", 0, 21, true)   -- sprint (X)
+            ncall("DISABLE_CONTROL_ACTION", 0, 22, true)   -- lompat
+        end
+    end
+    local function beep()
+        if not CFG.beep then return end
+        ncall("PLAY_SOUND_FRONTEND", -1, "TIMER_STOP", "HUD_MINI_GAME_SOUNDSET", true)
+    end
+
+    ---------------- PED / KENDARAAN ----------------
+    local function makePed(model, x, y, z, h, weapon)
+        local hash = hashOf(model)
+        if not hash then return nil end
+        local p = ncall("CREATE_PED", 5, hash, x, y, z + 1.0, h or 0.0, false, false)
+        if type(p) ~= "number" or p == 0 then return nil end
+        ncall("SET_ENTITY_AS_MISSION_ENTITY", p, true, true)
+        track(p)
+        ncall("SET_PED_FLEE_ATTRIBUTES", p, 0, false)
+        if weapon then
+            local wh = hashOf(weapon)
+            if wh then
+                ncall("GIVE_WEAPON_TO_PED", p, wh, 200, false, true)
+                ncall("SET_CURRENT_PED_WEAPON", p, wh, true)
+            end
+        end
+        return p
+    end
+    local function addSuspect(ped, extra)
+        local s = { ped = ped, st = "active", fate = nil, aimedAt = 0 }
+        if extra then for k, v in pairs(extra) do s[k] = v end end
+        -- sebagian tersangka nekat: tidak menyerah walau dibidik
+        s.diehard = math.random() < 0.35
+        C.sus[#C.sus + 1] = s
+        return s
+    end
+    local function fightPlayer(s, me)
+        if not exists(s.ped) then return end
+        s.st = "active"
+        s.fate = "fight"
+        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", s.ped, false)
+        ncall("SET_PED_COMBAT_ATTRIBUTES", s.ped, 46, true)
+        ncall("SET_PED_COMBAT_ATTRIBUTES", s.ped, 5, true)
+        ncall("SET_PED_COMBAT_ABILITY", s.ped, 1)
+        ncall("TASK_COMBAT_PED", s.ped, me, 0, 16)
+    end
+    local function fleeFoot(s, me)
+        if not exists(s.ped) then return end
+        s.st = "active"
+        s.fate = "flee"
+        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", s.ped, true)
+        ncall("SET_PED_MOVE_RATE_OVERRIDE", s.ped, 1.15)
+        ncall("TASK_SMART_FLEE_PED", s.ped, me, 600.0, -1, false, false)
+        ncall("SET_PED_KEEP_TASK", s.ped, true)
+    end
+    local function surrender(s, me)
+        if not exists(s.ped) then return end
+        s.st = "surrender"
+        s.fate = "surrender"
+        s.surrenderAt = now()
+        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", s.ped, true)
+        ncall("CLEAR_PED_TASKS_IMMEDIATELY", s.ped)
+        ncall("TASK_HANDS_UP", s.ped, -1, me, -1, false)
+        ncall("PLAY_PED_AMBIENT_SPEECH_NATIVE", s.ped, "GENERIC_FRIGHTENED_HIGH", "SPEECH_PARAMS_FORCE_SHOUTED")
+    end
+    local function cuff(s, me)
+        if not exists(s.ped) then return end
+        s.st = "cuffed"
+        s.cuffedAt = now()
+        ncall("CLEAR_PED_TASKS_IMMEDIATELY", s.ped)
+        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", s.ped, true)
+        ncall("SET_ENABLE_HANDCUFFS", s.ped, true)
+        if truthy(ncall("HAS_ANIM_DICT_LOADED", CFG.dict)) then
+            ncall("TASK_PLAY_ANIM", s.ped, CFG.dict, "idle", 8.0, -8.0, -1, 49, 0.0, false, false, false)
+            ncall("TASK_PLAY_ANIM", me, CFG.dict, "a_uncuff", 8.0, -8.0, 2200, 0, 0.0, false, false, false)
+        end
+        C.stats.arrested = C.stats.arrested + 1
+        notify("~g~[Patroli] Tersangka diborgol.")
+    end
+
+    ---------------- DISPATCH / PEMILIHAN PANGGILAN ----------------
+    local function pickCall()
+        local total = 0
+        for _, c in ipairs(CALLS) do total = total + c.weight end
+        local r = math.random() * total
+        for _, c in ipairs(CALLS) do
+            r = r - c.weight
+            if r <= 0 then return c end
+        end
+        return CALLS[1]
+    end
+    local function pickLocation(list, px, py, pz)
+        local far, near = {}, nil
+        local nd = 1e9
+        for _, l in ipairs(list) do
+            local d = dist3(px, py, pz, l.x, l.y, l.z)
+            if d >= CFG.pickMin and d <= CFG.pickMax then far[#far + 1] = l end
+            if d < nd and d >= 60.0 then nd, near = d, l end
+        end
+        if #far > 0 then return far[math.random(#far)] end
+        return near or list[math.random(#list)]
+    end
+    local function scheduleNext(delay)
+        C.nextAt = now() + (delay or math.random(CFG.minGapMs, CFG.maxGapMs))
+    end
+    local function offerCall(px, py, pz)
+        local def = pickCall()
+        local loc = pickLocation(def.locs, px, py, pz)
+        C.call, C.loc = def, loc
+        C.phase = "offer"
+        C.offerAt = now() + CFG.offerMs
+        notify("~r~[DISPATCH] Kode " .. def.code .. " - " .. def.title .. " di " .. loc.name)
+        beep()
+    end
+
+    ---------------- PEMBUATAN TKP (non-blocking: minta model dulu) ----------------
+    local function startLoading()
+        local def = C.call
+        local need = { peds = {}, veh = nil }
+        if def.kind == "holdup" then
+            need.peds = { pickModel(MODELS_BAD) }
+            if math.random() < 0.4 then need.peds[2] = pickModel(MODELS_BAD) end
+        elseif def.kind == "vehicle" then
+            need.peds = { pickModel(MODELS_BAD) }
+            need.veh = pickModel(MODELS_CAR)
+        elseif def.kind == "shootout" then
+            need.peds = { pickModel(MODELS_BAD), pickModel(MODELS_BAD), pickModel(MODELS_GANG2), pickModel(MODELS_GANG2) }
+        elseif def.kind == "snatch" then
+            need.peds = { pickModel(MODELS_BAD), pickModel(MODELS_CIV) }
+        elseif def.kind == "noise" then
+            need.peds = { pickModel(MODELS_CIV), pickModel(MODELS_CIV), pickModel(MODELS_CIV) }
+        end
+        C.need = need
+        for _, n in ipairs(need.peds) do wantModel(n) end
+        if need.veh then wantModel(need.veh) end
+        for h in pairs(C.hashes) do ncall("REQUEST_MODEL", h) end
+        ncall("REQUEST_ANIM_DICT", CFG.dict)
+        C.loadAt = now()
+        C.phase = "loading"
+    end
+    local function modelsReady()
+        for h in pairs(C.hashes) do
+            if not truthy(ncall("HAS_MODEL_LOADED", h)) then return false end
+        end
+        return truthy(ncall("HAS_ANIM_DICT_LOADED", CFG.dict))
+    end
+
+    local function spawnScene(me)
+        local def, loc, need = C.call, C.loc, C.need
+        local x, y, z, h = loc.x, loc.y, loc.z, loc.h or 0.0
+        if def.kind == "holdup" then
+            for i, m in ipairs(need.peds) do
+                local ox, oy = offsetXY(x, y, h, (i - 1) * 1.6, 0.0)
+                local p = makePed(m, ox, oy, z, h, def.weapon)
+                if p then
+                    local s = addSuspect(p)
+                    ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", p, true)
+                    ncall("TASK_STAND_STILL", p, -1)
+                    local r = math.random()
+                    s.fate = (r < 0.5) and "fight" or ((r < 0.8) and "flee" or "surrender")
+                    s.trigger = 22.0 + math.random() * 8.0   -- bereaksi saat pemain sedekat ini
+                end
+            end
+        elseif def.kind == "vehicle" then
+            local vh = hashOf(need.veh)
+            local v = ncall("CREATE_VEHICLE", vh, x, y, z + 1.0, h, false, false, false)
+            if type(v) ~= "number" or v == 0 then return false end
+            ncall("SET_ENTITY_AS_MISSION_ENTITY", v, true, true)
+            track(v)
+            ncall("SET_VEHICLE_ON_GROUND_PROPERLY", v)
+            local d = ncall("CREATE_PED_INSIDE_VEHICLE", v, 26, hashOf(need.peds[1]), -1, false, false)
+            if type(d) ~= "number" or d == 0 then return false end
+            ncall("SET_ENTITY_AS_MISSION_ENTITY", d, true, true)
+            track(d)
+            ncall("SET_PED_FLEE_ATTRIBUTES", d, 0, false)
+            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", d, true)
+            local s = addSuspect(d, { veh = v, stopped = false, runAt = 0 })
+            s.diehard = false
+            if def.drunk then
+                ncall("SET_PED_IS_DRUNK", d, true)
+                ncall("SET_DRIVER_ABILITY", d, 0.1)
+                ncall("TASK_VEHICLE_DRIVE_WANDER", d, v, 17.0, 786603)
+            elseif def.reckless then
+                ncall("SET_DRIVER_ABILITY", d, 0.6)
+                ncall("TASK_VEHICLE_DRIVE_WANDER", d, v, 34.0, 786468)
+            else
+                ncall("TASK_VEHICLE_DRIVE_WANDER", d, v, 22.0, 786603)
+            end
+            ncall("SET_PED_KEEP_TASK", d, true)
+            s.willFlee = math.random() < (def.flee or 0.3)
+        elseif def.kind == "shootout" then
+            local A, B = {}, {}
+            for i, m in ipairs(need.peds) do
+                local side = (i <= 2) and 1 or 2
+                local ox, oy = offsetXY(x, y, h, (side == 1) and -6.0 or 6.0, (i % 2) * 2.0)
+                local p = makePed(m, ox, oy, z, h + ((side == 1) and 90.0 or -90.0), def.weapon)
+                if p then
+                    local s = addSuspect(p)
+                    s.side = side
+                    ncall("SET_PED_COMBAT_ATTRIBUTES", p, 46, true)
+                    ncall("SET_PED_COMBAT_ATTRIBUTES", p, 5, true)
+                    ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", p, true)
+                    if side == 1 then A[#A + 1] = p else B[#B + 1] = p end
+                end
+            end
+            for _, a in ipairs(A) do if B[1] then ncall("TASK_COMBAT_PED", a, B[math.random(#B)], 0, 16) end end
+            for _, b in ipairs(B) do if A[1] then ncall("TASK_COMBAT_PED", b, A[math.random(#A)], 0, 16) end end
+        elseif def.kind == "snatch" then
+            local thief = makePed(need.peds[1], x, y, z, h, nil)
+            local victim = makePed(need.peds[2], x + 2.0, y + 1.0, z, h + 180.0, nil)
+            if not (thief and victim) then return false end
+            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", victim, true)
+            ncall("TASK_START_SCENARIO_IN_PLACE", victim, "WORLD_HUMAN_STAND_MOBILE", 0, true)
+            local s = addSuspect(thief, { victim = victim })
+            s.fate = "flee"
+            s.trigger = 60.0
+            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", thief, true)
+            ncall("TASK_STAND_STILL", thief, -1)
+        elseif def.kind == "noise" then
+            local scen = { "WORLD_HUMAN_PARTYING", "WORLD_HUMAN_DRINKING", "WORLD_HUMAN_PARTYING" }
+            for i, m in ipairs(need.peds) do
+                local ox, oy = offsetXY(x, y, h, (i - 2) * 1.8, 0.0)
+                local p = makePed(m, ox, oy, z, h + 180.0, nil)
+                if p then
+                    ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", p, true)
+                    ncall("TASK_START_SCENARIO_IN_PLACE", p, scen[i], 0, true)
+                    addSuspect(p, { noise = true })
+                end
+            end
+        end
+        if #C.sus == 0 then return false end
+        return true
+    end
+
+    ---------------- BACKUP ----------------
+    local function callBackup(me, px, py, pz)
+        if C.backupUsed then return end
+        C.backupUsed = true
+        local ph = ncall("GET_ENTITY_HEADING", me)
+        ph = (type(ph) == "number") and ph or 0.0
+        local sx, sy = offsetXY(px, py, ph + 90.0, 0.0, -120.0)   -- 120 m di belakang pemain
+        local vh, ch = wantModel("police2"), wantModel("s_m_y_cop_01")
+        if not (vh and ch) then return end
+        ncall("REQUEST_MODEL", vh)
+        ncall("REQUEST_MODEL", ch)
+        C.backup = { x = sx, y = sy, z = pz, h = ph, vh = vh, ch = ch, reqAt = now(), px = px, py = py, pz = pz }
+        notify("~b~[Patroli] Backup diminta, unit menuju lokasimu.")
+    end
+    local function backupTick(me)
+        local B = C.backup
+        if not B then return end
+        if B.veh == nil then
+            if truthy(ncall("HAS_MODEL_LOADED", B.vh)) and truthy(ncall("HAS_MODEL_LOADED", B.ch)) then
+                local v = ncall("CREATE_VEHICLE", B.vh, B.x, B.y, B.z + 1.0, B.h, false, false, false)
+                if type(v) ~= "number" or v == 0 then B.veh = false; return end
+                ncall("SET_ENTITY_AS_MISSION_ENTITY", v, true, true)
+                track(v)
+                ncall("SET_VEHICLE_ON_GROUND_PROPERLY", v)
+                ncall("SET_VEHICLE_SIREN", v, true)
+                B.veh, B.cops = v, {}
+                for seat = -1, 0 do
+                    local c = ncall("CREATE_PED_INSIDE_VEHICLE", v, 6, B.ch, seat, false, false)
+                    if type(c) == "number" and c ~= 0 then
+                        ncall("SET_ENTITY_AS_MISSION_ENTITY", c, true, true)
+                        track(c)
+                        ncall("GIVE_WEAPON_TO_PED", c, hashOf("WEAPON_PISTOL") or 0, 200, false, true)
+                        B.cops[#B.cops + 1] = c
+                    end
+                end
+                if B.cops[1] then
+                    ncall("TASK_VEHICLE_DRIVE_TO_COORD", B.cops[1], v, B.px, B.py, B.pz, 32.0, 0, B.vh, 786603, 6.0, 1.0)
+                end
+            elseif now() - B.reqAt > 6000 then
+                B.veh = false
+            end
+        elseif B.veh and not B.arrived then
+            if distBetween(B.veh, me) < 18.0 or now() - B.reqAt > 45000 then
+                B.arrived = true
+                ncall("SET_VEHICLE_SIREN", B.veh, false)
+                for _, c in ipairs(B.cops or {}) do
+                    if exists(c) then
+                        ncall("TASK_LEAVE_VEHICLE", c, B.veh, 0)
+                    end
+                end
+                B.armAt = now() + 2500
+            end
+        elseif B.arrived and not B.armed and now() >= (B.armAt or 0) then
+            B.armed = true
+            for _, c in ipairs(B.cops or {}) do
+                if exists(c) then
+                    ncall("SET_PED_COMBAT_ATTRIBUTES", c, 46, true)
+                    ncall("TASK_COMBAT_HATED_TARGETS_AROUND_PED", c, 60.0, 0)
+                end
+            end
+        end
+    end
+
+    ---------------- AKHIR PANGGILAN & PEMBERSIHAN ----------------
+    local function lingerAdd(e)
+        if exists(e) then C.linger[#C.linger + 1] = { e = e, at = now() } end
+    end
+    local function finishCall(text, success)
+        local t = now()
+        if success then C.stats.handled = C.stats.handled + 1 end
+        notify(text)
+        -- tersangka yang diborgol "dibawa unit transport": disembunyikan sebentar lagi
+        for _, s in ipairs(C.sus) do
+            if s.st == "cuffed" and exists(s.ped) then
+                s.takeAt = t + 5000
+            end
+        end
+        for _, e in ipairs(C.ents) do lingerAdd(e) end
+        C.ents = {}
+        C.pendingTake = C.sus
+        C.sus = {}
+        C.backup, C.backupUsed = nil, false
+        hideCallBlip()
+        releaseModels()
+        C.phase, C.wrapAt = "wrap", t + 3500
+        C.call, C.loc, C.need = nil, nil, nil
+    end
+    local function lingerTick(me, t)
+        -- tersangka diborgol -> hilang setelah beberapa detik
+        local pend = C.pendingTake
+        if pend then
+            local left = false
+            for _, s in ipairs(pend) do
+                if s.takeAt and exists(s.ped) then
+                    if t >= s.takeAt then
+                        hideEntity(s.ped)
+                        s.takeAt = nil
+                    else
+                        left = true
+                    end
+                end
+            end
+            if not left then C.pendingTake = nil end
+        end
+        if t < C.lingerCheckAt then return end
+        C.lingerCheckAt = t + 1500
+        for i = #C.linger, 1, -1 do
+            local L = C.linger[i]
+            if not exists(L.e) then
+                table.remove(C.linger, i)
+            elseif t - L.at > CFG.lingerMs or distBetween(L.e, me) > 90.0 then
+                hideEntity(L.e)
+                table.remove(C.linger, i)
+            end
+        end
+    end
+    -- reset penuh (OFF DUTY / ganti uniform / script dimatikan)
+    function patrolReset()
+        for _, e in ipairs(C.ents) do hideEntity(e) end
+        for _, L in ipairs(C.linger) do hideEntity(L.e) end
+        if C.pendingTake then
+            for _, s in ipairs(C.pendingTake) do hideEntity(s.ped) end
+        end
+        C.ents, C.linger, C.sus, C.pendingTake = {}, {}, {}, nil
+        C.backup, C.backupUsed = nil, false
+        C.call, C.loc, C.need = nil, nil, nil
+        C.phase = "idle"
+        C.nextAt = 0
+        C.aim.ped = nil
+        hideCallBlip()
+        releaseModels()
+    end
+
+    ---------------- UPDATE TKP ----------------
+    local function isDead(p)
+        return (not exists(p)) or truthy(ncall("IS_PED_DEAD_OR_DYING", p, true))
+    end
+    local function playerSiren(me)
+        local veh = ncall("GET_VEHICLE_PED_IS_IN", me, false)
+        if type(veh) ~= "number" or veh == 0 then return false, nil end
+        return truthy(ncall("IS_VEHICLE_SIREN_ON", veh)), veh
+    end
+
+    local function updateSuspects(me, px, py, pz, t, aimTgt)
+        local def = C.call
+        local sirenOn = (def.kind == "vehicle") and playerSiren(me)
+        local nearCuff, nearSus = false, nil
+        local alive, resolved = 0, 0
+        for _, s in ipairs(C.sus) do
+            local p = s.ped
+            if s.st ~= "dead" and s.st ~= "fled" and s.st ~= "cuffed" and s.st ~= "dispersed" and isDead(p) then
+                s.st = "dead"
+                C.stats.dead = C.stats.dead + 1
+            end
+            if s.st == "dead" or s.st == "cuffed" or s.st == "dispersed" or s.st == "fled" then
+                resolved = resolved + 1
+            else
+                alive = alive + 1
+                local d = distToPoint(p, px, py, pz)
+                -- ---- bidikan: tersangka yang tidak nekat bisa menyerah ----
+                if s.st == "active" and not s.diehard and aimTgt == p and d < 28.0 then
+                    s.aimedAt = s.aimedAt > 0 and s.aimedAt or t
+                    if t - s.aimedAt >= CFG.aimHoldMs and not s.veh then surrender(s, me) end
+                elseif aimTgt ~= p then
+                    s.aimedAt = 0
+                end
+                -- ---- perilaku per jenis ----
+                if def.kind == "holdup" or def.kind == "snatch" then
+                    if s.st == "active" and not s.triggered and d < (s.trigger or 25.0) then
+                        s.triggered = true
+                        if s.fate == "fight" then fightPlayer(s, me)
+                        elseif s.fate == "flee" then fleeFoot(s, me)
+                        else surrender(s, me) end
+                    end
+                    if def.kind == "snatch" and s.victim and s.triggered and not s.shouted then
+                        s.shouted = true
+                        if exists(s.victim) then
+                            ncall("PLAY_PED_AMBIENT_SPEECH_NATIVE", s.victim, "GENERIC_SHOCKED_HIGH", "SPEECH_PARAMS_FORCE_SHOUTED")
+                        end
+                    end
+                elseif def.kind == "shootout" then
+                    if s.st == "active" and not s.joined and d < 35.0 then
+                        s.joined = true
+                        if math.random() < 0.6 then fightPlayer(s, me) end
+                    end
+                    -- luka parah -> sebagian menyerah
+                    if s.st == "active" and not s.diehard and not s.hurtChecked then
+                        local hp = ncall("GET_ENTITY_HEALTH", p)
+                        local mx = ncall("GET_ENTITY_MAX_HEALTH", p)
+                        if type(hp) == "number" and type(mx) == "number" and mx > 0 and hp / mx < 0.45 then
+                            s.hurtChecked = true
+                            if math.random() < 0.5 then surrender(s, me) end
+                        end
+                    end
+                elseif def.kind == "vehicle" then
+                    local veh = s.veh
+                    if s.st == "active" and exists(veh) then
+                        if not s.stopped then
+                            -- siren menyala di dekat mobil tersangka
+                            if not s.fleeing and sirenOn and distBetween(me, veh) < 28.0 then
+                                if C.sirenSince == 0 then C.sirenSince = t end
+                                if (t - C.sirenSince) / 1000.0 >= CFG.sirenSecs then
+                                    C.sirenSince = 0
+                                    if s.willFlee then
+                                        s.fleeing = true
+                                        s.fate = "flee"
+                                        ncall("SET_DRIVER_ABILITY", p, 1.0)
+                                        ncall("TASK_VEHICLE_DRIVE_WANDER", p, veh, 55.0, 1074528293)
+                                        ncall("SET_PED_KEEP_TASK", p, true)
+                                        ncall("PLAY_PED_AMBIENT_SPEECH_NATIVE", p, "GENERIC_CURSE_HIGH", "SPEECH_PARAMS_FORCE_SHOUTED")
+                                        notify("~o~[Patroli] Tersangka TANCAP GAS! Kejar.")
+                                    else
+                                        s.stopped = true
+                                        ncall("TASK_VEHICLE_TEMP_ACTION", p, veh, 27, 9000)
+                                        s.stopAt = t
+                                        notify("~g~[Patroli] Kendaraan menepi.")
+                                    end
+                                end
+                            else
+                                C.sirenSince = 0
+                            end
+                            -- mobil kabur yang macet / berhenti -> tersangka keluar
+                            if s.fleeing then
+                                local spd = tonumber(ncall("GET_ENTITY_SPEED", veh)) or 99.0
+                                if spd < 1.5 then
+                                    s.slowSince = s.slowSince or t
+                                    if t - s.slowSince > 3500 then
+                                        s.stopped, s.stopAt = true, t - 5000
+                                    end
+                                else
+                                    s.slowSince = nil
+                                end
+                            end
+                            -- lolos jika terlalu jauh terlalu lama
+                            local far = distBetween(me, veh)
+                            if far > 420.0 then
+                                s.farSince = s.farSince or t
+                                if t - s.farSince > 12000 then
+                                    s.st = "fled"
+                                    C.stats.escaped = C.stats.escaped + 1
+                                    notify("~r~[Patroli] Tersangka lolos.")
+                                end
+                            else
+                                s.farSince = nil
+                            end
+                        elseif s.stopAt and t - s.stopAt > 4500 and not s.out then
+                            s.out = true
+                            ncall("TASK_LEAVE_VEHICLE", p, veh, 0)
+                            s.outAt = t
+                        elseif s.out and not s.handsUp and t - s.outAt > 2500 then
+                            s.handsUp = true
+                            if math.random() < 0.2 then fightPlayer(s, me) else surrender(s, me) end
+                        end
+                    end
+                elseif def.kind == "noise" then
+                    -- ditangani lewat X (peringatan, lihat bawah)
+                end
+                -- ---- siap diborgol? ----
+                if (s.st == "surrender") and d <= CFG.arrestDist then
+                    nearCuff, nearSus = true, s
+                end
+            end
+        end
+        return alive, resolved, nearCuff, nearSus
+    end
+
+    local function sceneTick(me, px, py, pz, t)
+        lockCtrls({ 174 })
+        local aimTgt = aimTarget(me)
+        local alive, _, nearCuff, nearSus = updateSuspects(me, px, py, pz, t, aimTgt)
+        local def = C.call
+        -- X borgol
+        if nearCuff and nearSus then
+            lockCtrls({ 201 })
+            drawHelpText("~INPUT_FRONTEND_ACCEPT~ Borgol tersangka")
+            if ctrlPressed(201) then cuff(nearSus, me) end
+        elseif def.kind == "noise" then
+            -- peringatan: dekati kelompok lalu tekan X
+            local near
+            for _, s in ipairs(C.sus) do
+                if s.st == "active" and exists(s.ped) and distToPoint(s.ped, px, py, pz) < 4.5 then near = s; break end
+            end
+            if near then
+                lockCtrls({ 201 })
+                drawHelpText("~INPUT_FRONTEND_ACCEPT~ Beri peringatan")
+                if ctrlPressed(201) then
+                    local trouble = (math.random() < 0.3)
+                    local troubleMaker = trouble and near or nil
+                    for _, s in ipairs(C.sus) do
+                        if s.st == "active" and exists(s.ped) then
+                            if s == troubleMaker then
+                                fightPlayer(s, me)
+                                ncall("GIVE_WEAPON_TO_PED", s.ped, hashOf("WEAPON_BOTTLE") or 0, 1, false, true)
+                                notify("~o~[Patroli] Salah satu tidak terima dan menyerang!")
+                            else
+                                s.st = "dispersed"
+                                ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", s.ped, false)
+                                ncall("CLEAR_PED_TASKS", s.ped)
+                                ncall("TASK_WANDER_STANDARD", s.ped, 10.0, 10)
+                            end
+                        end
+                    end
+                    if not trouble then notify("~g~[Patroli] Mereka membubarkan diri.") end
+                end
+            end
+        else
+            -- petunjuk tombol
+            if not C.backupUsed then
+                lockCtrls({ 173 })
+                drawHelpText("~INPUT_FRONTEND_DOWN~ Minta Backup   ~INPUT_FRONTEND_LEFT~ Batalkan panggilan")
+                if ctrlPressed(173) then callBackup(me, px, py, pz) end
+            else
+                drawHelpText("~INPUT_FRONTEND_LEFT~ Batalkan panggilan")
+            end
+        end
+        if ctrlPressed(174) and not nearCuff then
+            finishCall("~y~[Patroli] Panggilan dibatalkan.", false)
+            return
+        end
+        -- selesai?
+        if alive == 0 then
+            local arrested, dead = 0, 0
+            for _, s in ipairs(C.sus) do
+                if s.st == "cuffed" then arrested = arrested + 1 end
+                if s.st == "dead" then dead = dead + 1 end
+            end
+            local msg
+            if def.kind == "noise" then msg = "~g~[Patroli] Kode 4 - keributan selesai."
+            elseif arrested > 0 then msg = "~g~[Patroli] Kode 4 - " .. arrested .. " tersangka ditahan."
+            else msg = "~y~[Patroli] Kode 4 - situasi terkendali." end
+            finishCall(msg, true)
+        end
+    end
+
+    ---------------- TICK PATROLI ----------------
+    patrolTick = function(me)
+        local px, py, pz = getCoords(me)
+        if not px then return end
+        local t = now()
+        drawHud()
+        lingerTick(me, t)
+        if C.phase == "idle" then
+            if C.nextAt == 0 then scheduleNext(CFG.firstCallMs); return end
+            -- jangan ganggu pemain saat sedang di menu duty / ganti model
+            if t >= C.nextAt then offerCall(px, py, pz) end
+        elseif C.phase == "offer" then
+            local left = math.max(0, math.floor((C.offerAt - t) / 1000))
+            lockCtrls({ 174, 175 })
+            drawHelpText("~INPUT_FRONTEND_RIGHT~ Terima   ~INPUT_FRONTEND_LEFT~ Tolak   (" .. left .. "d)  " .. C.call.title .. " - " .. C.loc.name)
+            if ctrlPressed(175) then
+                C.phase = "enroute"
+                C.sus, C.backupUsed, C.backup = {}, false, nil
+                showCallBlip(C.loc.x, C.loc.y, C.loc.z, 1, "TKP: " .. C.call.title, true)
+                notify("~g~[Patroli] Panggilan diterima. Menuju TKP: " .. C.loc.name)
+            elseif ctrlPressed(174) or t >= C.offerAt then
+                notify("~y~[Patroli] Panggilan ditolak.")
+                C.phase, C.call, C.loc = "idle", nil, nil
+                scheduleNext(CFG.declineGapMs)
+            end
+        elseif C.phase == "enroute" then
+            lockCtrls({ 174 })
+            if ctrlPressed(174) then
+                notify("~y~[Patroli] Panggilan dibatalkan.")
+                hideCallBlip()
+                C.phase, C.call, C.loc = "idle", nil, nil
+                scheduleNext(CFG.declineGapMs)
+                return
+            end
+            if distToPoint(me, C.loc.x, C.loc.y, C.loc.z) <= CFG.spawnDist then
+                startLoading()
+            end
+        elseif C.phase == "loading" then
+            if modelsReady() then
+                if spawnScene(me) then
+                    C.phase = "scene"
+                    C.sirenSince = 0
+                    -- blip jadi lingkaran lokasi (tanpa rute) setelah sampai dekat
+                    showCallBlip(C.loc.x, C.loc.y, C.loc.z, 1, "TKP: " .. C.call.title, false)
+                    notify("~r~[Patroli] Kamu tiba di TKP. Hati-hati.")
+                else
+                    for _, e in ipairs(C.ents) do hideEntity(e) end
+                    C.ents, C.sus = {}, {}
+                    finishCall("~y~[Patroli] TKP kosong, panggilan ditutup.", false)
+                end
+            elseif t - C.loadAt > 7000 then
+                finishCall("~y~[Patroli] Panggilan dibatalkan (gagal memuat).", false)
+            end
+        elseif C.phase == "scene" then
+            sceneTick(me, px, py, pz, t)
+            backupTick(me)
+        elseif C.phase == "wrap" then
+            if t >= C.wrapAt then
+                C.phase = "idle"
+                scheduleNext()
+            end
+        end
+    end
+
+    ----------------------------------------------------------------
     -- LOGIKA PER FRAME (tanpa while / WAIT)
     ----------------------------------------------------------------
+    local function blockMenuKeys()
+        for _, c in ipairs({ 172, 27, 24, 257, 140, 141, 142, 263, 264 }) do
+            ncall("DISABLE_CONTROL_ACTION", 0, c, true)
+        end
+    end
     local function tick()
         local pedEntity = ped()
-        -- dipanggil paling awal tiap frame supaya tidak bocor lewat early return di bawah
-        if P.ui.open or state.menuOpen or (P.garage and P.garage.open) then P.blockMenuKeys() end
+        if state.menuOpen then blockMenuKeys() end
         ensureDutyBlip()
         updateSwap(pedEntity)   -- lanjutkan proses ganti model walau pemain menjauh
-        P.processKills()        -- bersihkan entitas antrian (bertahap)
-        if polantasTick then polantasTick(pedEntity) end   -- fitur Polantas (tilang, razia, laka)
-        -- todong realistis: pcall sendiri supaya error di sini tidak ikut mematikan ON DUTY
-        if state.onDuty and not state.swap then
+        if state.onDuty and not state.swap and pedEntity then
+            local okP, errP = pcall(patrolTick, pedEntity)
+            if not okP and now() - (C.lastErrAt or 0) > 3000 then
+                C.lastErrAt = now()
+                notify("~r~[Patroli] error: " .. tostring(errP))
+            end
             local okA, errA = pcall(aimTick, pedEntity)
             if not okA and now() - AIM.lastErrAt > 3000 then
                 AIM.lastErrAt = now()
@@ -13688,7 +8724,7 @@ local function createPolisi()
         drawDutyMarker()
         if d <= INTERACT_DIST then
             -- Matikan aksi asli dulu (termasuk panah atas = HP), lalu baca lewat IS_DISABLED_CONTROL_JUST_PRESSED.
-            for _, c in ipairs({ CTRL_INTERACT, CTRL_NEXT, CTRL_PREV, CTRL_UP, CTRL_DOWN, CTRL_CONFIRM, CTRL_CONFIRM2, CTRL_BACK }) do
+            for _, c in ipairs({ CTRL_INTERACT, CTRL_NEXT, CTRL_PREV, CTRL_UP, CTRL_DOWN, CTRL_CONFIRM, CTRL_CONFIRM2, CTRL_BACK, CTRL_BACK2, 21, 22 }) do
                 ncall("DISABLE_CONTROL_ACTION", 0, c, true)
             end
             local function pressed(c)
@@ -13702,7 +8738,7 @@ local function createPolisi()
             -- ON DUTY: hanya tombol OFF DUTY (E), tanpa menu
             if state.onDuty then
                 state.menuOpen = false
-                drawHelpText("~r~[E]~s~ OFF DUTY")
+                drawHelpText("~INPUT_FRONTEND_ACCEPT~ OFF DUTY")
                 if pressed(CTRL_INTERACT) then
                     toggleDuty(pedEntity)
                 end
@@ -13710,7 +8746,7 @@ local function createPolisi()
             end
             -- OFF DUTY, menu tertutup: hanya petunjuk panah kanan
             if not state.menuOpen then
-                drawHelpText("~g~[>]~s~ ON DUTY")
+                drawHelpText("~INPUT_FRONTEND_RIGHT~ ON DUTY")
                 if pressed(CTRL_NEXT) then
                     state.menuOpen   = true
                     state.menuCursor = state.modelIndex
@@ -13726,7 +8762,7 @@ local function createPolisi()
             elseif pressed(CTRL_CONFIRM) or pressed(CTRL_CONFIRM2) then
                 confirmCursor(pedEntity)
                 state.menuOpen = false
-            elseif pressed(CTRL_PREV) or pressed(CTRL_BACK) then
+            elseif pressed(CTRL_PREV) or pressed(CTRL_BACK) or pressed(CTRL_BACK2) then
                 state.menuOpen = false
             end
         end
@@ -13754,7 +8790,7 @@ local function createPolisi()
             state.menuOpen = false
             state.appliedIndex = nil
             state.swap   = nil
-            if polantasReset then pcall(polantasReset) end
+            if patrolReset then pcall(patrolReset) end
         end
     end
     -- Dipanggil saat script di-toggle off.
@@ -13763,7 +8799,7 @@ local function createPolisi()
             ncall("SET_MODEL_AS_NO_LONGER_NEEDED", state.swap.hash)
             state.swap = nil
         end
-        if polantasReset then pcall(polantasReset) end
+        if patrolReset then pcall(patrolReset) end
         pcall(AIM.releaseAll)
         if state.onDuty then
             local p = ped()
@@ -19011,14 +14047,14 @@ local function createSupirBus()
     --   name = "..."  nama halte yang tampil di layar
     -- Mau tambah/ubah halte: cukup edit/sisipkan baris di sini, urutannya yang jadi rute.
     local ROUTE = {
-      { name = "Halte 1", x =  307.0, y =  -766.0, z = 29.2 },
+      { name = "Halte 1", x =  307.2, y =  -785.9, z = 29.2 },
       { name = "Halte 2", x =  114.0, y =  -785.0, z = 31.3 },
       { name = "Halte 3", x = -173.0, y =  -818.0, z = 31.0 },
       { name = "Halte 4", x = -692.0, y =  -670.0, z = 30.8 },
       { name = "Halte 5", x = -503.0, y =  -668.0, z = 33.0 },
       { name = "Halte 6", x = -271.5, y =  -824.4, z = 31.7 },
       { name = "Halte 7", x = -250.0, y =  -887.0, z = 30.6 },
-      { name = "Halte 8", x =  355.0, y = -1064.0, z = 29.4 },
+      { name = "Halte 8", x =  355.8, y = -1064.5, z = 29.4 },
       -- TERAKHIR: terminal pengambilan bus. Tidak digeser; di sini job selesai.
       { name = "Terminal Dashhound", x = SPAWN.x, y = SPAWN.y, z = SPAWN.z, h = SPAWN.h,
         terminal = true, fixed = true },
@@ -19610,7 +14646,7 @@ local Scripts = {
     { key = "gacoan",   label = "Mie Gacoan",       factory = createGacoan,
       desc = "Pesan mie di kasir Gacoan, duduk & makan di kursi" },
     { key = "polisi",   label = "Polisi Job",       factory = createPolisi,
-      desc = "ON/OFF DUTY di Mission Row PD: Polantas, PDH, PDL (F6 / ~INPUT_FRONTEND_RIGHT~)" },
+      desc = "ON/OFF DUTY di Mission Row PD: Patroli & callout dispatch (D-pad kanan)" },
     { key = "ojek",     label = "Ojek Job",         factory = createOjek,
       desc = "ON DUTY di pangkalan ojek (E): antar penumpang & antar makanan" },
     { key = "sholat",   label = "Sholat Jamaah",    factory = createSholat,
