@@ -7882,7 +7882,7 @@ local function createPolisi()
         declineGapMs = 30000,    -- jeda kalau dispatch ditolak / kedaluwarsa
         pickMin      = 150.0,    -- lokasi dispatch dipilih 150 m .. 1600 m dari pemain
         pickMax      = 1600.0,
-        spawnDist    = 170.0,    -- TKP baru dibuat setelah pemain sedekat ini
+        spawnDist    = 120.0,    -- TKP baru dibuat setelah pemain sedekat ini (dekat = tanah sudah termuat)
         arrestDist   = 2.4,      -- jarak untuk memborgol
         aimHoldMs    = 1200,     -- bidikan tertahan segini lama -> tersangka bisa menyerah
         sirenSecs    = 3.0,      -- siren menyala dekat mobil tersangka segini lama -> reaksi
@@ -8652,6 +8652,7 @@ local function createPolisi()
             end
         elseif C.phase == "enroute" then
             lockCtrls({ 174 })
+            ncall("REQUEST_COLLISION_AT_COORD", C.loc.x, C.loc.y, C.loc.z)
             if ctrlPressed(174) then
                 notify("~y~[Patroli] Panggilan dibatalkan.")
                 hideCallBlip()
@@ -8660,16 +8661,18 @@ local function createPolisi()
                 return
             end
             if distToPoint(me, C.loc.x, C.loc.y, C.loc.z) <= CFG.spawnDist then
+                notify("~b~[Patroli] Memuat TKP...")
                 startLoading()
             end
         elseif C.phase == "loading" then
+            ncall("REQUEST_COLLISION_AT_COORD", C.loc.x, C.loc.y, C.loc.z)
             if modelsReady() then
                 if spawnScene(me) then
                     C.phase = "scene"
                     C.sirenSince = 0
                     -- blip jadi lingkaran lokasi (tanpa rute) setelah sampai dekat
                     showCallBlip(C.loc.x, C.loc.y, C.loc.z, 1, "TKP: " .. C.call.title, false)
-                    notify("~r~[Patroli] Kamu tiba di TKP. Hati-hati.")
+                    notify("~r~[Patroli] Kamu tiba di TKP. Hati-hati. (" .. #C.sus .. " tersangka)")
                 else
                     for _, e in ipairs(C.ents) do hideEntity(e) end
                     C.ents, C.sus = {}, {}
@@ -8679,6 +8682,19 @@ local function createPolisi()
                 finishCall("~y~[Patroli] Panggilan dibatalkan (gagal memuat).", false)
             end
         elseif C.phase == "scene" then
+            ncall("REQUEST_COLLISION_AT_COORD", C.loc.x, C.loc.y, C.loc.z)
+            -- kasus kendaraan: tersangka berkeliaran, jadi blip harus mengikuti mobilnya
+            if C.call and C.call.kind == "vehicle" and t >= (C.blipFollowAt or 0) then
+                C.blipFollowAt = t + 500
+                local b = Polisi[C.blipKey]
+                for _, s in ipairs(C.sus) do
+                    if b and s.veh and exists(s.veh) and s.st == "active" then
+                        local vx, vy, vz = getCoords(s.veh)
+                        if vx then ncall("SET_BLIP_COORDS", b, vx, vy, vz) end
+                        break
+                    end
+                end
+            end
             sceneTick(me, px, py, pz, t)
             backupTick(me)
         elseif C.phase == "wrap" then
