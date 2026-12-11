@@ -7199,6 +7199,7 @@ local function createPolisi()
           * Speed Gun : radar kecepatan, hentikan target -> tilang dengan kecepatan terukur
           * Tes Alkohol / TNKB : di menu tilang & pemeriksaan surat
           * Gatur     : mengatur lalu lintas di persimpangan
+        GARASI     : marker kuning di garasi kantor polisi -> [>] pilih kendaraan dinas sesuai divisi
         FITUR PDH: Cek Identitas Warga (KTP/DPO) dan Cek Plat Nomor (ERI)
         FITUR PDL: Razia Geledah Warga (miras / senjata tajam / narkotika)
         (detail di blok "FITUR REALISTIS TAMBAHAN PER DIVISI", state di P.ext)
@@ -13081,6 +13082,223 @@ local function createPolisi()
         if E.chase then E.release(E.chase.ped) end
         E.suspect, E.chase = nil, nil
     end
+    ----------------------------------------------------------------
+    -- GARASI KANTOR POLISI: ambil / kembalikan kendaraan dinas (semua peran, hanya saat ON DUTY)
+    --   Berdiri di marker kuning garasi -> [>] -> pilih kendaraan sesuai divisi:
+    --     Polantas : motor polisi, Mazda Polisi, Triton Polisi
+    --     PDH      : Mazda Polisi, DAPC Wolf, Triton Polisi
+    --     PDL      : Triton Polisi, DAPC Wolf, Barracuda (Dalmas), Truk Polisi (angkut pasukan)
+    --   Satu kendaraan dinas per petugas. Mengembalikan = bawa kendaraan ke area garasi, lalu menu
+    --   "Kembalikan Kendaraan Dinas". Mengambil yang baru saat yang lama ada di garasi = yang lama dikembalikan.
+    --   KOORDINAT GARASI INI PERKIRAAN -- cek di game & ganti sesuai peta servermu (cfg.pos & cfg.spawns).
+    ----------------------------------------------------------------
+    P.garage = {
+        open = false, cursor = 1, veh = nil, curModel = nil, job = nil, blipAt = 0,
+        cfg = {
+            pos         = { x = 454.6, y = -1017.4, z = 28.4 },   -- marker garasi
+            spawns      = {                                        -- titik kendaraan muncul (dicoba berurutan)
+                { x = 438.4, y = -1018.3, z = 27.7, h = 90.0 },
+                { x = 441.0, y = -1024.2, z = 28.3, h = 90.0 },
+                { x = 453.5, y = -1022.2, z = 28.0, h = 90.0 },
+                { x = 450.9, y = -1016.5, z = 28.1, h = 90.0 },
+            },
+            promptDist  = 2.0,    -- jarak ke marker buat muncul petunjuk [>]
+            drawDist    = 30.0,
+            returnDist  = 40.0,   -- kendaraan harus sedekat ini ke marker buat dikembalikan
+            slotClear   = 3.5,    -- titik muncul dianggap terisi kalau ada kendaraan sedekat ini
+            modelTimeout = 6000,
+            warpIn      = true,   -- langsung duduk di kendaraan begitu muncul
+            plate       = "POLRI",
+            blipSprite  = 357,    -- ikon garasi
+            blipColour  = 5,      -- kuning
+        },
+        LIST = {
+            polantas = { { "Motor Polisi", "policeb" }, { "Mazda Polisi", "police3" }, { "Triton Polisi", "police2" } },
+            pdh      = { { "Mazda Polisi", "police3" }, { "DAPC Wolf", "police" }, { "Triton Polisi", "police2" } },
+            pdl      = { { "Triton Polisi", "police2" }, { "DAPC Wolf", "police" }, { "Barracuda (Dalmas)", "riot" }, { "Truk Polisi (Pasukan)", "barracks" } },
+        },
+    }
+    function P.garage.roleKey()
+        local m = POLICE_MODELS[state.appliedIndex or 0]
+        if m and m.polantas then return "polantas" end
+        if m and m.pdl then return "pdl" end
+        return "pdh"
+    end
+    function P.garage.nearGarage(e, maxDist)
+        local c = P.garage.cfg.pos
+        local x, y, z = getCoords(e)
+        return x ~= nil and dist3(x, y, z, c.x, c.y, c.z) <= maxDist
+    end
+    function P.garage.giveBack(me, silent)
+        local G = P.garage
+        if not (G.veh and exists(G.veh)) then
+            G.veh, G.curModel = nil, nil
+            return true
+        end
+        if truthy(ncall("IS_PED_IN_ANY_VEHICLE", me, false))
+            and ncall("GET_VEHICLE_PED_IS_IN", me, false) == G.veh then
+            if not silent then notify("~y~[Garasi] Turun dari kendaraan dinas dulu.") end
+            return false
+        end
+        if not G.nearGarage(G.veh, G.cfg.returnDist) then
+            if not silent then notify("~y~[Garasi] Bawa kendaraan dinas ke area garasi dulu untuk mengembalikannya.") end
+            return false
+        end
+        killEntity(G.veh)
+        G.veh, G.curModel = nil, nil
+        if not silent then notify("~g~[Garasi] Kendaraan dinas dikembalikan ke garasi.") end
+        return true
+    end
+    function P.garage.take(me, v)
+        local G = P.garage
+        if G.job then
+            notify("~y~[Garasi] Kendaraan sebelumnya masih disiapkan...")
+            return
+        end
+        if G.veh and exists(G.veh) then
+            if truthy(ncall("IS_PED_IN_ANY_VEHICLE", me, false)) then
+                notify("~y~[Garasi] Turun dari kendaraan dinas dulu.")
+                return
+            end
+            if not G.giveBack(me, true) then
+                -- kendaraan lama ditinggal di jalan (terlalu jauh dari garasi)
+                notify("~y~[Garasi] Kendaraan dinas sebelumnya ditinggal di luar garasi.")
+                G.veh, G.curModel = nil, nil
+            end
+        end
+        local slot
+        for _, s in ipairs(G.cfg.spawns) do
+            local near = ncall("GET_CLOSEST_VEHICLE", s.x, s.y, s.z, G.cfg.slotClear, 0, 70)
+            if not (type(near) == "number" and near ~= 0) then slot = s break end
+        end
+        if not slot then
+            notify("~y~[Garasi] Semua tempat parkir penuh. Coba lagi sebentar.")
+            return
+        end
+        local hash = ncall("GET_HASH_KEY", v[2])
+        if type(hash) ~= "number" or hash == 0 then
+            notify("~r~[Garasi] Model kendaraan tidak ditemukan: " .. v[2])
+            return
+        end
+        ncall("REQUEST_MODEL", hash)
+        G.job = { v = v, hash = hash, slot = slot, at = now() }
+        G.open = false
+        notify("~b~[Garasi] Menyiapkan " .. v[1] .. "...")
+    end
+    function P.garage.spawnStep(me)
+        local G = P.garage
+        local J = G.job
+        if not J then return end
+        ncall("REQUEST_MODEL", J.hash)
+        if not truthy(ncall("HAS_MODEL_LOADED", J.hash)) then
+            if now() - J.at > G.cfg.modelTimeout then
+                G.job = nil
+                notify("~r~[Garasi] Model kendaraan gagal dimuat: " .. J.v[2])
+            end
+            return
+        end
+        G.job = nil
+        local s = J.slot
+        local veh = ncall("CREATE_VEHICLE", J.hash, s.x, s.y, s.z + 0.5, s.h, false, false, false)
+        if type(veh) ~= "number" or veh == 0 then
+            notify("~r~[Garasi] Gagal membuat kendaraan dinas.")
+            return
+        end
+        ncall("SET_VEHICLE_ON_GROUND_PROPERLY", veh)
+        ncall("SET_ENTITY_AS_MISSION_ENTITY", veh, true, true)
+        ncall("SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER", veh, true)
+        ncall("SET_VEHICLE_NUMBER_PLATE_TEXT", veh, G.cfg.plate .. " " .. math.random(10, 99))
+        ncall("SET_VEHICLE_ENGINE_ON", veh, true, true, false)
+        ncall("SET_MODEL_AS_NO_LONGER_NEEDED", J.hash)
+        G.veh, G.curModel = veh, J.v[2]
+        if G.cfg.warpIn then ncall("SET_PED_INTO_VEHICLE", me, veh, -1) end
+        notify("~g~[Garasi] " .. J.v[1] .. " siap dipakai.")
+    end
+    function P.garage.rows(me)
+        local G = P.garage
+        local rows = {}
+        for _, v in ipairs(G.LIST[G.roleKey()]) do
+            rows[#rows + 1] = {
+                label = v[1],
+                right = (G.veh and exists(G.veh) and G.curModel == v[2]) and "DIPAKAI" or nil,
+                rightGood = true,
+                act = function() G.take(me, v) end,
+            }
+        end
+        if G.veh and exists(G.veh) then
+            rows[#rows + 1] = { label = "Kembalikan Kendaraan Dinas", act = function()
+                if G.giveBack(me) then G.open = false end
+            end }
+        end
+        rows[#rows + 1] = { label = "Tutup", act = function() G.open = false end }
+        return rows, "GARASI KANTOR POLISI"
+    end
+    -- true = frame ini dipakai garasi (menu terbuka / petunjuk [>] tampil), bagian lain tidak diproses
+    function P.garage.tick(me)
+        local G = P.garage
+        G.spawnStep(me)
+        local c = G.cfg.pos
+        local px, py, pz = getCoords(me)
+        if not px then return G.open end
+        local d = dist3(px, py, pz, c.x, c.y, c.z)
+        local t = now()
+        if t >= G.blipAt then
+            G.blipAt = t + 2000
+            ensureBlip("garageBlip", c.x, c.y, c.z, G.cfg.blipSprite, G.cfg.blipColour, "Garasi Kantor Polisi")
+        end
+        if d > G.cfg.promptDist + 6.0 then G.open = false end
+        if d <= G.cfg.drawDist then
+            ncall("DRAW_MARKER", MARKER_TYPE, c.x, c.y, c.z - 1.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.6, 1.6, 1.0,
+                255, 190, 0, 150, false, false, 2, false, nil, nil, false)
+        end
+        local function pressed(k) return truthy(ncall("IS_DISABLED_CONTROL_JUST_PRESSED", 0, k)) end
+        if G.open then
+            for _, k in ipairs({ CTRL_UP, CTRL_DOWN, CTRL_PREV, CTRL_NEXT, CTRL_CONFIRM, CTRL_CONFIRM2, CTRL_BACK }) do
+                ncall("DISABLE_CONTROL_ACTION", 0, k, true)
+            end
+            blockPhone()
+            local rows, title = G.rows(me)
+            local n = #rows
+            if G.cursor > n then G.cursor = n end
+            if G.cursor < 1 then G.cursor = 1 end
+            drawList(title, rows, G.cursor, "Atas/Bawah  ENTER: pilih  Kiri: tutup")
+            if pressed(CTRL_DOWN) then
+                G.cursor = (G.cursor % n) + 1
+            elseif pressed(CTRL_UP) then
+                G.cursor = ((G.cursor - 2) % n) + 1
+            elseif pressed(CTRL_CONFIRM) or pressed(CTRL_CONFIRM2) then
+                local row = rows[G.cursor]
+                if row and row.act then row.act() end
+            elseif pressed(CTRL_PREV) or pressed(CTRL_BACK) or pressed(POLANTAS_MENU_KEY) then
+                G.open = false
+            end
+            return true
+        end
+        if d <= G.cfg.promptDist and not P.task and not P.ui.open
+            and not truthy(ncall("IS_PED_IN_ANY_VEHICLE", me, false)) then
+            ncall("DISABLE_CONTROL_ACTION", 0, CTRL_NEXT, true)
+            blockPhone()
+            drawHelpText("~g~[>]~s~ AMBIL KENDARAAN DINAS")
+            if pressed(CTRL_NEXT) then
+                G.open, G.cursor = true, 1
+            end
+            return true
+        end
+        return false
+    end
+    function P.garage.reset()
+        local G = P.garage
+        G.open, G.job = false, nil
+        local me = ped()
+        if G.veh and exists(G.veh) then
+            local inside = truthy(ncall("IS_PED_IN_ANY_VEHICLE", me, false))
+                and ncall("GET_VEHICLE_PED_IS_IN", me, false) == G.veh
+            if not inside then killEntity(G.veh) end   -- kalau masih dinaiki, dibiarkan di dunia
+        end
+        G.veh, G.curModel = nil, nil
+        hideBlip("garageBlip")
+    end
     polantasReset = function()
         if P.clipOn then ncall("CLEAR_PED_TASKS", ped()) end
         P.clipOn = false
@@ -13113,6 +13331,7 @@ local function createPolisi()
         if P.live then pcall(P.live.reset) end
         if P.pdhReset then P.pdhReset() end
         if P.ext and P.ext.reset then pcall(P.ext.reset) end
+        if P.garage and P.garage.reset then pcall(P.garage.reset) end
         P.processKills(true)   -- tuntaskan semua antrian pembersihan (dipakai saat OFF DUTY / script dimatikan)
     end
     local function isPolantasActive()
@@ -13129,6 +13348,11 @@ local function createPolisi()
                 P.live.lastErr = errL
                 notify("~r~[Live] error: " .. tostring(errL))
             end
+        end
+        -- Garasi kantor polisi (ambil kendaraan dinas): menu terbuka / petunjuk [>] -> frame ini dipakai garasi
+        do
+            local okG, usedG = pcall(P.garage.tick, pedEntity)
+            if okG and usedG then return end
         end
         -- Polisi PDH: fitur sendiri (patroli dialogis, SPKT, kamtibmas), tanpa tilang/razia/laka
         local pm = POLICE_MODELS[state.appliedIndex or 0]
@@ -13441,7 +13665,7 @@ local function createPolisi()
     local function tick()
         local pedEntity = ped()
         -- dipanggil paling awal tiap frame supaya tidak bocor lewat early return di bawah
-        if P.ui.open or state.menuOpen then P.blockMenuKeys() end
+        if P.ui.open or state.menuOpen or (P.garage and P.garage.open) then P.blockMenuKeys() end
         ensureDutyBlip()
         updateSwap(pedEntity)   -- lanjutkan proses ganti model walau pemain menjauh
         P.processKills()        -- bersihkan entitas antrian (bertahap)
