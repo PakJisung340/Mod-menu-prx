@@ -7273,9 +7273,9 @@ local function createPolisi()
     local UI = { cx = 0.885, w = 0.19, top = 0.03, headerH = 0.045, rowH = 0.042, footerH = 0.032 }
     -- Pilihan karakter (urutan = urutan saat tekan panah kanan)
     local POLICE_MODELS = {
-        { name = "s_m_y_cop_01",     label = "Polisi Patroli" },
-        { name = "s_m_y_hwaycop_01", label = "Polisi Jalan Raya" },
-        { name = "s_m_y_sheriff_01", label = "Sheriff" },
+        { name = "s_m_y_cop_01",     label = "Sabhara - Patroli",     div = "patroli"  },
+        { name = "s_m_y_hwaycop_01", label = "Polantas - Jalan Raya", div = "polantas" },
+        { name = "s_m_y_sheriff_01", label = "Sheriff - Pedesaan",    div = "sheriff"  },
     }
     -- Perlengkapan ON DUTY
     local DUTY_WEAPONS = {
@@ -7600,7 +7600,7 @@ local function createPolisi()
         local y     = UI.top
         -- header
         drawRect(UI.cx, y + UI.headerH / 2, UI.w, UI.headerH, 0, 120, 255, 230)
-        drawText("PILIHAN KARAKTER", padX, y + UI.headerH / 2 - 0.016, 0.42, 255, 255, 255, 255)
+        drawText("PILIH DIVISI", padX, y + UI.headerH / 2 - 0.016, 0.42, 255, 255, 255, 255)
         y = y + UI.headerH
         -- baris pilihan
         for i = 1, n do
@@ -7890,6 +7890,11 @@ local function createPolisi()
         beep         = true,     -- nada notifikasi dispatch
         dict         = "mp_arresting",
     }
+    -- celoteh partner (dikirim ke Polisi.ext kalau ada)
+    local function say(key)
+        local E = Polisi.ext
+        if E and E.say then pcall(E.say, key) end
+    end
 
     ---------------- DATA LOKASI (koordinat peta GTA V) ----------------
     local LOC_SHOP = {
@@ -7934,21 +7939,52 @@ local function createPolisi()
         { x =-1117.0, y = -1568.0, z = 4.4,   h = 270.0, name = "Vespucci" },
         { x = 1392.0, y =  3600.0, z = 35.0,  h = 120.0, name = "Sandy Shores" },
     }
+    -- Lokasi tambahan per divisi (Sheriff = pedesaan). Koordinat Grapeseed/Yellow Jack/jalan Grapeseed = perkiraan.
+    local LOCX = {
+        shopRural = {
+            { x = 1961.1, y = 3740.7, z = 32.3, h = 300.0, name = "Sandy Shores" },
+            { x = 1729.3, y = 6414.4, z = 35.0, h = 240.0, name = "Paleto Bay" },
+            { x =-3039.5, y =  585.0, z = 7.9,  h =  15.0, name = "Chumash" },
+            { x = 1698.4, y = 4924.4, z = 42.1, h = 325.0, name = "Grapeseed" },
+            { x =  547.4, y = 2671.0, z = 42.2, h =  95.0, name = "Harmony" },
+        },
+        gasRural = {
+            { x = 1701.3, y = 6416.0, z = 32.8, h = 150.0, name = "SPBU Paleto Bay" },
+            { x = 2679.9, y = 3263.9, z = 55.2, h = 240.0, name = "SPBU Grand Senora" },
+            { x = 2581.0, y =  362.0, z = 108.5, h = 270.0, name = "SPBU Tataviam" },
+        },
+        ruralRoad = {
+            { x = 1175.0, y = 2640.0, z = 37.8, h = 270.0, name = "Harmony" },
+            { x = 1700.0, y = 4800.0, z = 41.7, h =   0.0, name = "Grapeseed" },
+        },
+        ruralGang = {
+            { x = 1392.0, y = 3600.0, z = 35.0, h = 120.0, name = "Trailer Park Sandy Shores" },
+            { x = 1991.0, y = 3052.0, z = 47.2, h = 240.0, name = "Yellow Jack Inn" },
+        },
+    }
     local MODELS_BAD   = { "g_m_y_ballaeast_01", "g_m_y_famca_01", "g_m_y_lost_01", "a_m_m_hillbilly_01", "g_m_y_mexgang_01" }
     local MODELS_GANG2 = { "g_m_y_salvagoon_01", "g_m_y_korean_01", "g_m_y_strpunk_01", "g_m_y_mexgoon_01" }
     local MODELS_CIV   = { "a_m_y_hipster_01", "a_f_y_hipster_01", "a_m_y_skater_01", "a_f_y_tourist_01", "a_m_y_busicas_01" }
     local MODELS_CAR   = { "sultan", "bison", "emperor", "asea", "stanier", "ingot", "blista" }
 
-    -- Jenis panggilan. kind menentukan perilaku TKP (lihat sceneSpawn / sceneUpdate).
+    -- Jenis panggilan. kind menentukan perilaku TKP (lihat spawnScene / updateSuspects).
+    -- divs   = divisi yang menerima panggilan ini (patroli / polantas / sheriff)
+    -- locsBy = lokasi khusus per divisi (menggantikan locs)
     local CALLS = {
-        { id = "toko",    kind = "holdup",   weight = 10, code = 3, title = "Perampokan Minimarket", locs = LOC_SHOP, weapon = "WEAPON_PISTOL" },
-        { id = "spbu",    kind = "holdup",   weight = 6,  code = 3, title = "Perampokan SPBU",       locs = LOC_GAS,  weapon = "WEAPON_PISTOL" },
-        { id = "mabuk",   kind = "vehicle",  weight = 8,  code = 2, title = "Pengemudi Mabuk",       locs = LOC_ROAD, drunk = true,  flee = 0.15 },
-        { id = "ugal",    kind = "vehicle",  weight = 8,  code = 2, title = "Pengendara Ugal-ugalan", locs = LOC_ROAD, reckless = true, flee = 0.35 },
-        { id = "curian",  kind = "vehicle",  weight = 6,  code = 3, title = "Kendaraan Dicuri",      locs = LOC_ROAD, reckless = true, flee = 0.80 },
-        { id = "geng",    kind = "shootout", weight = 5,  code = 3, title = "Baku Tembak Geng",      locs = LOC_GANG, weapon = "WEAPON_PISTOL" },
-        { id = "jambret", kind = "snatch",   weight = 8,  code = 2, title = "Jambret",               locs = LOC_STREET },
-        { id = "berisik", kind = "noise",    weight = 9,  code = 2, title = "Keributan / Musik Keras", locs = LOC_HOUSE },
+        { id = "toko",    kind = "holdup",   weight = 10, code = 3, title = "Perampokan Minimarket", locs = LOC_SHOP, locsBy = { sheriff = LOCX.shopRural }, weapon = "WEAPON_PISTOL", divs = { patroli = true, sheriff = true } },
+        { id = "spbu",    kind = "holdup",   weight = 6,  code = 3, title = "Perampokan SPBU",       locs = LOC_GAS,  locsBy = { sheriff = LOCX.gasRural },  weapon = "WEAPON_PISTOL", divs = { patroli = true, sheriff = true } },
+        { id = "mabuk",   kind = "vehicle",  weight = 8,  code = 2, title = "Pengemudi Mabuk",       locs = LOC_ROAD, locsBy = { sheriff = LOCX.ruralRoad }, drunk = true,  flee = 0.15, divs = { polantas = true, sheriff = true } },
+        { id = "ugal",    kind = "vehicle",  weight = 8,  code = 2, title = "Pengendara Ugal-ugalan", locs = LOC_ROAD, reckless = true, flee = 0.35, divs = { polantas = true } },
+        { id = "curian",  kind = "vehicle",  weight = 6,  code = 3, title = "Kendaraan Dicuri",      locs = LOC_ROAD, locsBy = { sheriff = LOCX.ruralRoad }, reckless = true, flee = 0.80, divs = { polantas = true, sheriff = true } },
+        { id = "geng",    kind = "shootout", weight = 5,  code = 3, title = "Baku Tembak Geng",      locs = LOC_GANG, locsBy = { sheriff = LOCX.ruralGang }, weapon = "WEAPON_PISTOL", divs = { patroli = true, sheriff = true } },
+        { id = "jambret", kind = "snatch",   weight = 8,  code = 2, title = "Jambret",               locs = LOC_STREET, divs = { patroli = true } },
+        { id = "berisik", kind = "noise",    weight = 9,  code = 2, title = "Keributan / Musik Keras", locs = LOC_HOUSE, locsBy = { sheriff = LOCX.ruralGang }, divs = { patroli = true, sheriff = true } },
+        -- khusus Polantas
+        { id = "balap",   kind = "vehicle",  weight = 8,  code = 2, title = "Balap Liar",            locs = LOC_ROAD, reckless = true, flee = 0.70, divs = { polantas = true } },
+        { id = "tilang",  kind = "vehicle",  weight = 9,  code = 1, title = "Pelanggaran Lalu Lintas", locs = LOC_ROAD, flee = 0.10, ticket = true,
+          cuffText = "Terbitkan surat tilang", cuffMsg = "~g~[Patroli] Surat tilang diterbitkan.", divs = { polantas = true } },
+        { id = "laka",    kind = "crash",    weight = 8,  code = 2, title = "Kecelakaan Lalu Lintas", locs = LOC_ROAD, trouble = 0.15,
+          prompt = "Periksa & atur lokasi", okMsg = "~g~[Patroli] Para pihak berdamai, lokasi diamankan.", divs = { polantas = true } },
     }
 
     local function hideEntity(e)
@@ -8032,12 +8068,13 @@ local function createPolisi()
     end
     local function drawHud()
         local s = C.stats
-        local line = string.format("PATROLI   Ditangani %d   Ditangkap %d   Tewas %d   Lolos %d",
-            s.handled, s.arrested, s.dead, s.escaped)
+        local tag = (Polisi.ext and Polisi.ext.hudTag and Polisi.ext.hudTag()) or "PATROLI"
+        local line = string.format("%s   Ditangani %d   Ditangkap %d   Tewas %d   Lolos %d",
+            tag, s.handled, s.arrested, s.dead, s.escaped)
         drawTextC(line, 0.5, 0.012, 0.30, 255, 255, 255, 215)
         if C.call and (C.phase == "enroute" or C.phase == "loading" or C.phase == "scene") then
-            local tag = "KODE " .. tostring(C.call.code) .. "  " .. C.call.title .. "  -  " .. C.loc.name
-            drawTextC(tag, 0.5, 0.036, 0.32, 255, 90, 90, 230)
+            local ctag = "KODE " .. tostring(C.call.code) .. "  " .. C.call.title .. "  -  " .. C.loc.name
+            drawTextC(ctag, 0.5, 0.036, 0.32, 255, 90, 90, 230)
         end
     end
     local function ctrlPressed(c)
@@ -8128,25 +8165,41 @@ local function createPolisi()
         s.cuffedAt = now()
         ncall("CLEAR_PED_TASKS_IMMEDIATELY", s.ped)
         ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", s.ped, true)
-        ncall("SET_ENABLE_HANDCUFFS", s.ped, true)
-        if truthy(ncall("HAS_ANIM_DICT_LOADED", CFG.dict)) then
+        local isTicket = (C.call and C.call.ticket) and true or false
+        if not isTicket then ncall("SET_ENABLE_HANDCUFFS", s.ped, true) end
+        if not isTicket and truthy(ncall("HAS_ANIM_DICT_LOADED", CFG.dict)) then
             ncall("TASK_PLAY_ANIM", s.ped, CFG.dict, "idle", 8.0, -8.0, -1, 49, 0.0, false, false, false)
             ncall("TASK_PLAY_ANIM", me, CFG.dict, "a_uncuff", 8.0, -8.0, 2200, 0, 0.0, false, false, false)
         end
         C.stats.arrested = C.stats.arrested + 1
-        notify("~g~[Patroli] Tersangka diborgol.")
+        notify((C.call and C.call.cuffMsg) or "~g~[Patroli] Tersangka diborgol.")
+        say("cuff")
     end
 
     ---------------- DISPATCH / PEMILIHAN PANGGILAN ----------------
+    local function activeDiv()
+        local E = Polisi.ext
+        return (E and E.div and E.div()) or nil
+    end
     local function pickCall()
-        local total = 0
-        for _, c in ipairs(CALLS) do total = total + c.weight end
-        local r = math.random() * total
+        local dv = activeDiv()
+        local pool, total = {}, 0
         for _, c in ipairs(CALLS) do
+            if (not dv) or (not c.divs) or c.divs[dv] then
+                pool[#pool + 1] = c
+                total = total + c.weight
+            end
+        end
+        if #pool == 0 then
+            pool = CALLS
+            for _, c in ipairs(CALLS) do total = total + c.weight end
+        end
+        local r = math.random() * total
+        for _, c in ipairs(pool) do
             r = r - c.weight
             if r <= 0 then return c end
         end
-        return CALLS[1]
+        return pool[1]
     end
     local function pickLocation(list, px, py, pz)
         local far, near = {}, nil
@@ -8164,11 +8217,12 @@ local function createPolisi()
     end
     local function offerCall(px, py, pz)
         local def = pickCall()
-        local loc = pickLocation(def.locs, px, py, pz)
+        local dv = activeDiv()
+        local loc = pickLocation((def.locsBy and dv and def.locsBy[dv]) or def.locs, px, py, pz)
         C.call, C.loc = def, loc
         C.phase = "offer"
         C.offerAt = now() + CFG.offerMs
-        notify("~r~[DISPATCH] Kode " .. def.code .. " - " .. def.title .. " di " .. loc.name)
+        notify("~r~[DISPATCH " .. string.upper(dv or "PATROLI") .. "] Kode " .. def.code .. " - " .. def.title .. " di " .. loc.name)
         beep()
     end
 
@@ -8186,6 +8240,9 @@ local function createPolisi()
             need.peds = { pickModel(MODELS_BAD), pickModel(MODELS_BAD), pickModel(MODELS_GANG2), pickModel(MODELS_GANG2) }
         elseif def.kind == "snatch" then
             need.peds = { pickModel(MODELS_BAD), pickModel(MODELS_CIV) }
+        elseif def.kind == "crash" then
+            need.peds = { pickModel(MODELS_CIV), pickModel(MODELS_CIV) }
+            need.veh = pickModel(MODELS_CAR)
         elseif def.kind == "noise" then
             need.peds = { pickModel(MODELS_CIV), pickModel(MODELS_CIV), pickModel(MODELS_CIV) }
         end
@@ -8275,6 +8332,36 @@ local function createPolisi()
             s.trigger = 60.0
             ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", thief, true)
             ncall("TASK_STAND_STILL", thief, -1)
+        elseif def.kind == "crash" then
+            local vh = hashOf(need.veh)
+            local cars = {}
+            for i = 1, 2 do
+                local cx, cy = offsetXY(x, y, h, (i - 1) * 3.6, (i - 1) * 1.6)
+                local v = vh and ncall("CREATE_VEHICLE", vh, cx, cy, z + 1.0, h + ((i == 1) and 25.0 or -40.0), false, false, false)
+                if type(v) == "number" and v ~= 0 then
+                    ncall("SET_ENTITY_AS_MISSION_ENTITY", v, true, true)
+                    track(v)
+                    ncall("SET_VEHICLE_ON_GROUND_PROPERLY", v)
+                    ncall("SET_VEHICLE_ENGINE_HEALTH", v, 150.0)
+                    ncall("SET_VEHICLE_ENGINE_ON", v, false, true, true)
+                    ncall("SET_VEHICLE_INDICATOR_LIGHTS", v, 0, true)
+                    ncall("SET_VEHICLE_INDICATOR_LIGHTS", v, 1, true)
+                    ncall("SET_VEHICLE_DOOR_OPEN", v, 0, false, false)
+                    cars[#cars + 1] = { cx, cy }
+                end
+            end
+            if #cars == 0 then return false end
+            local scen = { "WORLD_HUMAN_STAND_IMPATIENT", "WORLD_HUMAN_STAND_MOBILE" }
+            for i, m in ipairs(need.peds) do
+                local c = cars[i] or cars[1]
+                local ox, oy = offsetXY(c[1], c[2], h, -2.4, 1.2 * i)
+                local p = makePed(m, ox, oy, z, h + 90.0, nil)
+                if p then
+                    ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", p, true)
+                    ncall("TASK_START_SCENARIO_IN_PLACE", p, scen[i] or scen[1], 0, true)
+                    addSuspect(p, { noise = true })
+                end
+            end
         elseif def.kind == "noise" then
             local scen = { "WORLD_HUMAN_PARTYING", "WORLD_HUMAN_DRINKING", "WORLD_HUMAN_PARTYING" }
             for i, m in ipairs(need.peds) do
@@ -8360,6 +8447,8 @@ local function createPolisi()
     end
     local function finishCall(text, success)
         local t = now()
+        local E = Polisi.ext
+        if E and E.onFinish then pcall(E.onFinish, success) end
         if success then C.stats.handled = C.stats.handled + 1 end
         notify(text)
         -- tersangka yang diborgol "dibawa unit transport": disembunyikan sebentar lagi
@@ -8422,6 +8511,7 @@ local function createPolisi()
         C.aim.ped = nil
         hideCallBlip()
         releaseModels()
+        if Polisi.ext and Polisi.ext.reset then pcall(Polisi.ext.reset) end
     end
 
     ---------------- UPDATE TKP ----------------
@@ -8565,19 +8655,19 @@ local function createPolisi()
         -- X borgol
         if nearCuff and nearSus then
             lockCtrls({ 201 })
-            drawHelpText("~INPUT_FRONTEND_ACCEPT~ Borgol tersangka")
+            drawHelpText("~INPUT_FRONTEND_ACCEPT~ " .. (def.cuffText or "Borgol tersangka"))
             if ctrlPressed(201) then cuff(nearSus, me) end
-        elseif def.kind == "noise" then
-            -- peringatan: dekati kelompok lalu tekan X
+        elseif def.kind == "noise" or def.kind == "crash" then
+            -- peringatan / pemeriksaan: dekati kelompok lalu tekan X
             local near
             for _, s in ipairs(C.sus) do
                 if s.st == "active" and exists(s.ped) and distToPoint(s.ped, px, py, pz) < 4.5 then near = s; break end
             end
             if near then
                 lockCtrls({ 201 })
-                drawHelpText("~INPUT_FRONTEND_ACCEPT~ Beri peringatan")
+                drawHelpText("~INPUT_FRONTEND_ACCEPT~ " .. (def.prompt or "Beri peringatan"))
                 if ctrlPressed(201) then
-                    local trouble = (math.random() < 0.3)
+                    local trouble = (math.random() < (def.trouble or 0.3))
                     local troubleMaker = trouble and near or nil
                     for _, s in ipairs(C.sus) do
                         if s.st == "active" and exists(s.ped) then
@@ -8593,7 +8683,7 @@ local function createPolisi()
                             end
                         end
                     end
-                    if not trouble then notify("~g~[Patroli] Mereka membubarkan diri.") end
+                    if not trouble then notify(def.okMsg or "~g~[Patroli] Mereka membubarkan diri.") end
                 end
             end
         else
@@ -8619,6 +8709,7 @@ local function createPolisi()
             end
             local msg
             if def.kind == "noise" then msg = "~g~[Patroli] Kode 4 - keributan selesai."
+            elseif def.kind == "crash" then msg = "~g~[Patroli] Kode 4 - kecelakaan ditangani."
             elseif arrested > 0 then msg = "~g~[Patroli] Kode 4 - " .. arrested .. " tersangka ditahan."
             else msg = "~y~[Patroli] Kode 4 - situasi terkendali." end
             finishCall(msg, true)
@@ -8635,7 +8726,7 @@ local function createPolisi()
         if C.phase == "idle" then
             if C.nextAt == 0 then scheduleNext(CFG.firstCallMs); return end
             -- jangan ganggu pemain saat sedang di menu duty / ganti model
-            if t >= C.nextAt then offerCall(px, py, pz) end
+            if t >= C.nextAt and not (Polisi.ext and Polisi.ext.busy and Polisi.ext.busy()) then offerCall(px, py, pz) end
         elseif C.phase == "offer" then
             local left = math.max(0, math.floor((C.offerAt - t) / 1000))
             lockCtrls({ 174, 175 })
@@ -8645,8 +8736,10 @@ local function createPolisi()
                 C.sus, C.backupUsed, C.backup = {}, false, nil
                 showCallBlip(C.loc.x, C.loc.y, C.loc.z, 1, "TKP: " .. C.call.title, true)
                 notify("~g~[Patroli] Panggilan diterima. Menuju TKP: " .. C.loc.name)
+                if Polisi.ext and Polisi.ext.onAccept then pcall(Polisi.ext.onAccept, C.call) end
             elseif ctrlPressed(174) or t >= C.offerAt then
                 notify("~y~[Patroli] Panggilan ditolak.")
+                say("decline")
                 C.phase, C.call, C.loc = "idle", nil, nil
                 scheduleNext(CFG.declineGapMs)
             end
@@ -8673,6 +8766,7 @@ local function createPolisi()
                     -- blip jadi lingkaran lokasi (tanpa rute) setelah sampai dekat
                     showCallBlip(C.loc.x, C.loc.y, C.loc.z, 1, "TKP: " .. C.call.title, false)
                     notify("~r~[Patroli] Kamu tiba di TKP. Hati-hati. (" .. #C.sus .. " tersangka)")
+                    say("arrive")
                 else
                     for _, e in ipairs(C.ents) do hideEntity(e) end
                     C.ents, C.sus = {}, {}
@@ -8706,6 +8800,576 @@ local function createPolisi()
     end
 
     ----------------------------------------------------------------
+    -- DIVISI + PARTNER PATROLI + GARASI DINAS   (Polisi.ext)
+    -- Fungsi disimpan di tabel Polisi.ext (bukan local) karena batas 200 local per fungsi.
+    --   Garasi : marker biru di belakang Mission Row PD -> D-pad Kanan -> pilih mobil & partner
+    --   Partner: NPC polisi ikut patroli (naik mobil, turun, cover, bantu lawan tersangka)
+    --   Divisi : dipilih saat ON DUTY (Sabhara / Polantas / Sheriff) -> dispatch beda tiap divisi
+    ----------------------------------------------------------------
+    do
+        local X = {
+            wasOn = false, unit = "", carIdx = 1, cur = 1, menu = false, opt = 0,
+            spawnReq = nil, veh = nil, returning = nil, blipAt = 0, sayAt = {},
+            p = { ped = nil, gender = "m", name = "Partner", spawn = nil, group = false },
+        }
+        Polisi.ext = X
+
+        local DIVS = {
+            patroli = {
+                name = "SABHARA PATROLI", short = "PATROLI", prefix = "PTR",
+                partner = { m = "s_m_y_cop_01", f = "s_f_y_cop_01" },
+                cars = {
+                    { model = "police",  label = "Patroli Cruiser" },
+                    { model = "police2", label = "Patroli Buffalo" },
+                    { model = "police3", label = "Interceptor" },
+                    { model = "policet", label = "Van Patroli" },
+                },
+            },
+            polantas = {
+                name = "POLANTAS", short = "POLANTAS", prefix = "LNT",
+                partner = { m = "s_m_y_hwaycop_01", f = "s_f_y_cop_01" },
+                cars = {
+                    { model = "policeb", label = "Motor Polantas" },
+                    { model = "police3", label = "Interceptor" },
+                    { model = "police2", label = "Patroli Buffalo" },
+                    { model = "police4", label = "Mobil Sipil" },
+                },
+            },
+            sheriff = {
+                name = "SHERIFF", short = "SHERIFF", prefix = "SHF",
+                partner = { m = "s_m_y_sheriff_01", f = "s_f_y_sheriff_01" },
+                cars = {
+                    { model = "sheriff",  label = "Sheriff Cruiser" },
+                    { model = "sheriff2", label = "Sheriff SUV" },
+                    { model = "sandking", label = "Pickup Lapangan" },
+                },
+            },
+        }
+        local GARAGE    = { x = 454.6, y = -1017.4, z = 28.4 }   -- marker garasi (belakang Mission Row PD)
+        local RETURN_PT = { x = 462.7, y = -1014.4, z = 28.1 }   -- titik kembalikan kendaraan
+        local SPAWN_POINTS = {
+            { x = 438.4, y = -1018.3, z = 27.7, h = 90.0 },
+            { x = 441.0, y = -1024.2, z = 28.3, h = 90.0 },
+            { x = 453.5, y = -1022.2, z = 28.0, h = 90.0 },
+            { x = 450.9, y = -1016.5, z = 28.1, h = 90.0 },
+        }
+        local NAMES = {
+            m = { "Budi", "Andi", "Rizky", "Dimas", "Fajar" },
+            f = { "Rina", "Sari", "Dewi", "Putri", "Maya" },
+        }
+        local PARTNER_OPT = { [0] = "Tanpa partner", [1] = "Partner Pria", [2] = "Partner Wanita" }
+        local LINES = {
+            accept  = { "Siap, kita meluncur ke TKP.", "10-4, ayo berangkat.", "Oke, aku cek rute. Gas!" },
+            decline = { "Oke, kita lewati.", "Biar unit lain yang ambil." },
+            arrive  = { "Kita sudah di lokasi. Waspada.", "Aku cover dari samping.", "Mata terbuka, ya." },
+            done    = { "Kode 4. Kerja bagus!", "Situasi aman. Lanjut patroli?", "Beres. Laporannya aku yang tulis." },
+            cuff    = { "Aman, dia sudah terkunci.", "Bagus. Aku tetap cover." },
+            fight   = { "Kontak! Dia menyerang!", "Tembakan! Cari cover!" },
+            cover   = { "Aku cover dia, cepat borgol!", "Tangan di atas! Aku awasi." },
+        }
+        local GARAGE_KEYS = { 201, 175, 174, 172, 173, 191, 200, 177, 21, 22 }
+
+        local function pressed(c)
+            return truthy(ncall("IS_DISABLED_CONTROL_JUST_PRESSED", 0, c))
+        end
+        local function numOr(v, d)
+            if type(v) == "number" then return v end
+            return d
+        end
+        local function vehOf(e)
+            local v = ncall("GET_VEHICLE_PED_IS_IN", e, false)
+            if type(v) == "number" and v ~= 0 then return v end
+            return nil
+        end
+        local function inVeh(e, v)
+            if not v then return false end
+            return truthy(ncall("IS_PED_IN_VEHICLE", e, v, false))
+        end
+
+        ------------------------------------------------------------
+        -- DIVISI
+        ------------------------------------------------------------
+        function X.div()
+            local m = POLICE_MODELS[state.appliedIndex or state.modelIndex]
+            return (m and m.div) or "patroli"
+        end
+        function X.hudTag()
+            local D = DIVS[X.div()]
+            local s = D.short .. " " .. (X.unit or "")
+            local P = X.p
+            if P.ped and exists(P.ped) then s = s .. "  Partner: " .. tostring(P.name) end
+            return s
+        end
+        function X.busy()
+            return X.menu or X.spawnReq ~= nil
+        end
+
+        ------------------------------------------------------------
+        -- BLIP (dipakai ulang, tanpa REMOVE_BLIP)
+        ------------------------------------------------------------
+        function X.blip(key, sprite, colour, name, show, x, y, z)
+            if not (N.ADD_BLIP_FOR_COORD and N.SET_BLIP_ALPHA) then return end
+            local b = Polisi[key]
+            if b and N.DOES_BLIP_EXIST and not truthy(ncall("DOES_BLIP_EXIST", b)) then
+                b = nil
+                Polisi[key] = nil
+            end
+            if not b then
+                if not show or not x then return end
+                b = ncall("ADD_BLIP_FOR_COORD", x, y, z)
+                if type(b) ~= "number" or b == 0 then return end
+                ncall("SET_BLIP_SPRITE", b, sprite)
+                ncall("SET_BLIP_COLOUR", b, colour)
+                ncall("SET_BLIP_SCALE", b, 0.9)
+                ncall("SET_BLIP_AS_SHORT_RANGE", b, false)
+                ncall("BEGIN_TEXT_COMMAND_SET_BLIP_NAME", "STRING")
+                ncall("ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME", name)
+                ncall("END_TEXT_COMMAND_SET_BLIP_NAME", b)
+                Polisi[key] = b
+            end
+            if show then
+                if x then ncall("SET_BLIP_COORDS", b, x, y, z) end
+                ncall("SET_BLIP_ALPHA", b, 255)
+            else
+                ncall("SET_BLIP_ALPHA", b, 0)
+            end
+        end
+        function X.marker(pt, r, g, b, size)
+            if not N.DRAW_MARKER then return end
+            ncall("DRAW_MARKER", MARKER_TYPE, pt.x, pt.y, pt.z - 1.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, size, size, 1.0, r, g, b, 150,
+                false, false, 2, false, nil, nil, false)
+        end
+
+        ------------------------------------------------------------
+        -- CELOTEH PARTNER
+        ------------------------------------------------------------
+        function X.say(key)
+            local P = X.p
+            if not (P.ped and exists(P.ped)) then return end
+            local L = LINES[key]
+            if not L then return end
+            local t = now()
+            local gap = (key == "fight") and 12000 or 1500
+            if t - (X.sayAt[key] or -99999) < gap then return end
+            X.sayAt[key] = t
+            notify("~b~[" .. tostring(P.name) .. "] " .. L[math.random(#L)])
+        end
+        function X.onAccept(def)
+            if X.veh and exists(X.veh) and def and (def.code or 0) >= 2 then
+                local me = ped()
+                if me and inVeh(me, X.veh) then ncall("SET_VEHICLE_SIREN", X.veh, true) end
+            end
+            X.say("accept")
+        end
+        function X.onFinish(success)
+            if X.veh and exists(X.veh) then ncall("SET_VEHICLE_SIREN", X.veh, false) end
+            if success then X.say("done") end
+        end
+
+        ------------------------------------------------------------
+        -- PARTNER
+        ------------------------------------------------------------
+        function X.dismiss(quiet)
+            local P = X.p
+            P.spawn = nil
+            if P.ped and exists(P.ped) then
+                ncall("REMOVE_PED_FROM_GROUP", P.ped)
+                hideEntity(P.ped)
+                if not quiet then notify("~y~[Patroli] Partner dipulangkan.") end
+            end
+            P.ped, P.target, P.busy, P.waitSince = nil, nil, false, nil
+        end
+        function X.applyPartner(quiet)
+            local P = X.p
+            if X.opt == 0 then
+                if (P.ped and exists(P.ped)) or P.spawn then
+                    X.dismiss(quiet)
+                elseif not quiet then
+                    notify("~y~[Patroli] Kamu patroli sendiri.")
+                end
+                return
+            end
+            local g = (X.opt == 1) and "m" or "f"
+            if P.ped and exists(P.ped) and P.gender == g then
+                if not quiet then notify("~y~[Patroli] " .. tostring(P.name) .. " sudah bersamamu.") end
+                return
+            end
+            if P.spawn and P.gender == g then return end
+            X.dismiss(true)
+            P.gender = g
+            P.spawn = { at = 0 }
+        end
+        function X.spawnPartner(me, px, py, pz, t)
+            local P = X.p
+            local S = P.spawn
+            if not S then return end
+            local mname = DIVS[X.div()].partner[P.gender]
+            local h = hashOf(mname)
+            if not h then
+                P.spawn = nil
+                notify("~r~[Patroli] Model partner gagal: " .. tostring(mname))
+                return
+            end
+            if S.at == 0 then
+                ncall("REQUEST_MODEL", h)
+                S.at = t
+            end
+            if not truthy(ncall("HAS_MODEL_LOADED", h)) then
+                if t - S.at > 6000 then
+                    P.spawn = nil
+                    notify("~r~[Patroli] Partner gagal dimuat.")
+                end
+                return
+            end
+            local ph = numOr(ncall("GET_ENTITY_HEADING", me), 0.0)
+            local sx, sy = offsetXY(px, py, ph, 0.9, -1.6)
+            local pd = ncall("CREATE_PED", 6, h, sx, sy, pz, ph, false, false)
+            if type(pd) ~= "number" or pd == 0 then
+                P.spawn = nil
+                notify("~r~[Patroli] Partner gagal dibuat.")
+                return
+            end
+            ncall("SET_ENTITY_AS_MISSION_ENTITY", pd, true, true)
+            ncall("SET_PED_MAX_HEALTH", pd, 250)
+            ncall("SET_ENTITY_HEALTH", pd, 250, 0)
+            ncall("SET_PED_ARMOUR", pd, 100)
+            ncall("SET_PED_FLEE_ATTRIBUTES", pd, 0, false)
+            ncall("SET_PED_COMBAT_ABILITY", pd, 2)
+            ncall("SET_PED_COMBAT_ATTRIBUTES", pd, 46, true)
+            ncall("SET_PED_COMBAT_ATTRIBUTES", pd, 5, true)
+            ncall("SET_PED_CAN_BE_DRAGGED_OUT", pd, false)
+            for _, w in ipairs({ { "WEAPON_PISTOL", 200 }, { "WEAPON_NIGHTSTICK", 1 }, { "WEAPON_FLASHLIGHT", 1 } }) do
+                local wh = hashOf(w[1])
+                if wh then ncall("GIVE_WEAPON_TO_PED", pd, wh, w[2], false, false) end
+            end
+            local pistol = hashOf("WEAPON_PISTOL")
+            if pistol then ncall("SET_CURRENT_PED_WEAPON", pd, pistol, true) end
+            local rg = ncall("GET_PED_RELATIONSHIP_GROUP_HASH", me)
+            if type(rg) == "number" then ncall("SET_PED_RELATIONSHIP_GROUP_HASH", pd, rg) end
+            local pl = ncall("PLAYER_ID")
+            local grp = nil
+            if pl ~= nil then grp = ncall("GET_PLAYER_GROUP", pl) end
+            if type(grp) == "number" then
+                ncall("SET_PED_AS_GROUP_MEMBER", pd, grp)
+                ncall("SET_PED_CAN_TELEPORT_TO_GROUP_LEADER", pd, grp, true)
+                ncall("SET_PED_NEVER_LEAVES_GROUP", pd, true)
+                P.group = true
+            else
+                P.group = false
+            end
+            ncall("SET_PED_KEEP_TASK", pd, true)
+            P.ped = pd
+            P.name = NAMES[P.gender][math.random(#NAMES[P.gender])]
+            P.spawn, P.target, P.busy, P.waitSince = nil, nil, false, nil
+            ncall("SET_MODEL_AS_NO_LONGER_NEEDED", h)
+            notify("~g~[Patroli] " .. P.name .. " bergabung sebagai partner.")
+        end
+        function X.partnerTick(me, px, py, pz, t)
+            local P = X.p
+            if P.spawn then X.spawnPartner(me, px, py, pz, t) end
+            if not P.ped then return end
+            if not exists(P.ped) then P.ped = nil; return end
+            if isDead(P.ped) then
+                notify("~r~[Patroli] Partner " .. tostring(P.name) .. " gugur! Ambil partner baru di garasi.")
+                lingerAdd(P.ped)
+                P.ped, P.target, P.busy = nil, nil, false
+                return
+            end
+            if t < (P.nextAt or 0) then return end
+            P.nextAt = t + 700
+            local myVeh = vehOf(me)
+            local pVeh = vehOf(P.ped)
+            local d = distToPoint(P.ped, px, py, pz)
+            if myVeh then
+                if pVeh ~= myVeh then
+                    P.waitSince = P.waitSince or t
+                    if t - P.waitSince > 4000 then
+                        P.waitSince = t
+                        if d < 35.0 then
+                            ncall("TASK_ENTER_VEHICLE", P.ped, myVeh, 6000, 0, 2.0, 1, 0)
+                        else
+                            ncall("SET_PED_INTO_VEHICLE", P.ped, myVeh, 0)
+                        end
+                    end
+                else
+                    P.waitSince = nil
+                end
+            else
+                P.waitSince = nil
+                if pVeh then
+                    local spd = tonumber(ncall("GET_ENTITY_SPEED", pVeh)) or 0.0
+                    if spd < 1.0 and t - (P.leaveAt or 0) > 4000 then
+                        P.leaveAt = t
+                        ncall("TASK_LEAVE_VEHICLE", P.ped, pVeh, 0)
+                    end
+                elseif d > 70.0 then
+                    local ph = numOr(ncall("GET_ENTITY_HEADING", me), 0.0)
+                    local sx, sy = offsetXY(px, py, ph, 0.9, -1.6)
+                    ncall("SET_ENTITY_COORDS_NO_OFFSET", P.ped, sx, sy, pz, false, false, false)
+                elseif not P.group and d > 7.0 and not P.busy and t - (P.followAt or 0) > 3000 then
+                    P.followAt = t
+                    ncall("TASK_FOLLOW_TO_OFFSET_OF_ENTITY", P.ped, me, 0.8, -1.5, 0.0, 2.0, -1, 3.0, true)
+                end
+            end
+        end
+        -- Di TKP: partner melawan tersangka yang menyerang & mencover yang menyerah
+        function X.sceneAssist(me, t)
+            local P = X.p
+            if not (P.ped and exists(P.ped)) then return end
+            if C.phase ~= "scene" then
+                if P.busy then
+                    P.busy, P.target = false, nil
+                    ncall("CLEAR_PED_TASKS", P.ped)
+                end
+                return
+            end
+            if t < (P.assistAt or 0) then return end
+            P.assistAt = t + 1000
+            local hostile, covered
+            for _, s in ipairs(C.sus) do
+                if s.ped and exists(s.ped) and not isDead(s.ped) then
+                    if s.st == "active" and s.fate == "fight" then hostile = hostile or s
+                    elseif s.st == "surrender" then covered = covered or s end
+                end
+            end
+            if hostile then
+                if P.target ~= hostile.ped or t - (P.cmdAt or 0) > 5000 then
+                    P.target, P.cmdAt, P.busy = hostile.ped, t, true
+                    ncall("TASK_COMBAT_PED", P.ped, hostile.ped, 0, 16)
+                    X.say("fight")
+                end
+            elseif covered then
+                if P.target ~= covered.ped or t - (P.cmdAt or 0) > 4000 then
+                    P.target, P.cmdAt, P.busy = covered.ped, t, true
+                    local w = hashOf("WEAPON_PISTOL")
+                    if w then ncall("SET_CURRENT_PED_WEAPON", P.ped, w, true) end
+                    ncall("TASK_AIM_GUN_AT_ENTITY", P.ped, covered.ped, 4500, false)
+                    X.say("cover")
+                end
+            end
+        end
+
+        ------------------------------------------------------------
+        -- KENDARAAN DINAS
+        ------------------------------------------------------------
+        function X.requestVehicle()
+            local D = DIVS[X.div()]
+            local car = D.cars[X.carIdx] or D.cars[1]
+            local h = hashOf(car.model)
+            if not h then
+                notify("~r~[Garasi] Hash gagal: " .. car.model)
+                return
+            end
+            X.spawnReq = { hash = h, model = car.model, label = car.label, at = 0 }
+            X.menu = false
+            notify("~b~[Garasi] Menyiapkan " .. car.label .. "...")
+        end
+        function X.vehTick(me, px, py, pz, t)
+            if X.veh and not exists(X.veh) then
+                X.veh = nil
+                notify("~y~[Garasi] Kendaraan dinas hilang. Ambil lagi di garasi.")
+            end
+            local R = X.spawnReq
+            if not R then return end
+            if R.at == 0 then
+                local inImg = ncall("IS_MODEL_IN_CDIMAGE", R.hash)
+                if inImg ~= nil and not truthy(inImg) then
+                    X.spawnReq = nil
+                    notify("~r~[Garasi] Model tidak ada di game: " .. R.model)
+                    return
+                end
+                ncall("REQUEST_MODEL", R.hash)
+                R.at = t
+            end
+            if not truthy(ncall("HAS_MODEL_LOADED", R.hash)) then
+                if t - R.at > 8000 then
+                    X.spawnReq = nil
+                    notify("~r~[Garasi] Kendaraan gagal dimuat.")
+                end
+                return
+            end
+            -- kendaraan dinas lama dikembalikan dulu (kalau tidak sedang dinaiki)
+            if X.veh and exists(X.veh) then
+                if not inVeh(me, X.veh) then hideEntity(X.veh) end
+                X.veh = nil
+            end
+            local sp
+            for _, s in ipairs(SPAWN_POINTS) do
+                local busy = ncall("IS_ANY_VEHICLE_NEAR_POINT", s.x, s.y, s.z, 3.0)
+                if busy == nil or not truthy(busy) then sp = s; break end
+            end
+            sp = sp or SPAWN_POINTS[1]
+            local v = ncall("CREATE_VEHICLE", R.hash, sp.x, sp.y, sp.z + 0.5, sp.h, false, false, false)
+            X.spawnReq = nil
+            if type(v) ~= "number" or v == 0 then
+                notify("~r~[Garasi] Kendaraan gagal dibuat.")
+                return
+            end
+            ncall("SET_ENTITY_AS_MISSION_ENTITY", v, true, true)
+            ncall("SET_VEHICLE_ON_GROUND_PROPERLY", v)
+            ncall("SET_VEHICLE_NUMBER_PLATE_TEXT", v, string.format("POLRI-%02d", math.random(10, 99)))
+            ncall("SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER", v, true)
+            ncall("SET_VEHICLE_NEEDS_TO_BE_HOTWIRED", v, false)
+            ncall("SET_VEHICLE_DOORS_LOCKED", v, 1)
+            ncall("SET_VEHICLE_ENGINE_ON", v, true, true, false)
+            ncall("SET_MODEL_AS_NO_LONGER_NEEDED", R.hash)
+            X.veh = v
+            ncall("SET_PED_INTO_VEHICLE", me, v, -1)
+            notify("~g~[Garasi] " .. R.label .. " siap. Selamat bertugas!")
+        end
+        function X.returnTick(me, px, py, pz, t)
+            if not (X.veh and exists(X.veh)) then X.returning = nil; return end
+            local P = X.p
+            local R = X.returning
+            local inside = inVeh(me, X.veh)
+            local partnerIn = (P.ped and exists(P.ped)) and inVeh(P.ped, X.veh) or false
+            if R then
+                if not inside and not partnerIn then
+                    hideEntity(X.veh)
+                    X.veh, X.returning = nil, nil
+                    notify("~g~[Garasi] Kendaraan dinas dikembalikan.")
+                elseif t - R.start > 8000 then
+                    X.returning = nil
+                    notify("~y~[Garasi] Pengembalian dibatalkan.")
+                elseif partnerIn and t - (R.pAt or 0) > 2000 then
+                    R.pAt = t
+                    ncall("TASK_LEAVE_VEHICLE", P.ped, X.veh, 0)
+                end
+                return
+            end
+            if not inside then return end
+            if dist3(px, py, pz, RETURN_PT.x, RETURN_PT.y, RETURN_PT.z) > 4.0 then return end
+            X.marker(RETURN_PT, 255, 60, 60, 3.0)
+            local spd = tonumber(ncall("GET_ENTITY_SPEED", X.veh)) or 0.0
+            if spd > 2.0 then return end
+            drawHelpText("~INPUT_FRONTEND_ACCEPT~ Kembalikan kendaraan dinas")
+            ncall("DISABLE_CONTROL_ACTION", 0, 201, true)
+            if pressed(201) then
+                X.returning = { start = t }
+                ncall("SET_VEHICLE_SIREN", X.veh, false)
+                ncall("TASK_LEAVE_VEHICLE", me, X.veh, 0)
+                if partnerIn then ncall("TASK_LEAVE_VEHICLE", P.ped, X.veh, 0) end
+            end
+        end
+
+        ------------------------------------------------------------
+        -- MENU GARASI
+        ------------------------------------------------------------
+        function X.rows()
+            local D = DIVS[X.div()]
+            local car = D.cars[X.carIdx] or D.cars[1]
+            local P = X.p
+            local status = ""
+            if P.spawn then status = "  (memuat)"
+            elseif P.ped and exists(P.ped) then status = "  (aktif)" end
+            return {
+                "Mobil: < " .. car.label .. " >",
+                "< " .. PARTNER_OPT[X.opt] .. " >" .. status,
+                "AMBIL KENDARAAN DINAS",
+            }
+        end
+        function X.drawPanel(title, rows, cursor, hint)
+            if not N.DRAW_RECT then return end
+            local W, cx = 0.25, 0.865
+            local left = cx - W / 2
+            local padX = left + 0.008
+            local y = UI.top
+            drawRect(cx, y + UI.headerH / 2, W, UI.headerH, 0, 120, 255, 230)
+            drawText(title, padX, y + UI.headerH / 2 - 0.016, 0.42, 255, 255, 255, 255)
+            y = y + UI.headerH
+            for i, txt in ipairs(rows) do
+                local cy = y + UI.rowH / 2
+                local sel = (i == cursor)
+                if sel then drawRect(cx, cy, W, UI.rowH, 255, 255, 255, 235)
+                else drawRect(cx, cy, W, UI.rowH, 0, 0, 0, 170) end
+                local tc = sel and 0 or 255
+                drawText(txt, padX, cy - 0.014, 0.33, tc, tc, tc, 255)
+                y = y + UI.rowH
+            end
+            drawRect(cx, y + UI.footerH / 2, W, UI.footerH, 20, 20, 20, 220)
+            drawText(hint, padX, y + UI.footerH / 2 - 0.012, 0.27, 200, 200, 200, 255)
+        end
+        function X.garageTick(me, px, py, pz, t)
+            local d = dist3(px, py, pz, GARAGE.x, GARAGE.y, GARAGE.z)
+            if d > DRAW_DIST then X.menu = false; return end
+            local free = (C.phase == "idle" or C.phase == "wrap")
+            X.marker(GARAGE, 0, 200, 255, 1.6)
+            if d > 2.5 or vehOf(me) or not free or X.spawnReq then X.menu = false; return end
+            for _, c in ipairs(GARAGE_KEYS) do ncall("DISABLE_CONTROL_ACTION", 0, c, true) end
+            if not X.menu then
+                drawHelpText("~INPUT_FRONTEND_RIGHT~ Garasi Dinas (kendaraan & partner)")
+                if pressed(175) then X.menu, X.cur = true, 1 end
+                return
+            end
+            local D = DIVS[X.div()]
+            X.drawPanel("GARASI " .. D.short, X.rows(), X.cur, "Atas/Bawah  Kiri/Kanan  X ok  Bulat tutup")
+            if pressed(173) then X.cur = X.cur % 3 + 1
+            elseif pressed(172) then X.cur = (X.cur - 2) % 3 + 1 end
+            local step = 0
+            if pressed(175) then step = 1 elseif pressed(174) then step = -1 end
+            if step ~= 0 then
+                if X.cur == 1 then X.carIdx = ((X.carIdx - 1 + step) % #D.cars) + 1
+                elseif X.cur == 2 then X.opt = (X.opt + step) % 3 end
+            end
+            if pressed(201) or pressed(191) then
+                if X.cur == 2 then
+                    X.applyPartner(false)
+                else
+                    X.applyPartner(true)
+                    X.requestVehicle()
+                end
+            elseif pressed(200) or pressed(177) then
+                X.menu = false
+            end
+        end
+
+        ------------------------------------------------------------
+        -- TICK / RESET
+        ------------------------------------------------------------
+        function X.tick(me)
+            local t = now()
+            local px, py, pz = getCoords(me)
+            if not px then return end
+            if not X.wasOn then
+                X.wasOn = true
+                local D = DIVS[X.div()]
+                X.unit = D.prefix .. "-" .. math.random(11, 99)
+                X.carIdx, X.cur = 1, 1
+                notify("~b~[" .. D.name .. "] Unit " .. X.unit .. " siap. Ambil mobil & partner di Garasi Dinas (blip).")
+            end
+            if t >= X.blipAt then
+                X.blipAt = t + 1000
+                X.blip("garageBlip", 357, 3, "Garasi Dinas Polisi", true, GARAGE.x, GARAGE.y, GARAGE.z)
+                if X.veh and exists(X.veh) then
+                    local vx, vy, vz = getCoords(X.veh)
+                    X.blip("vehBlip", 225, 3, "Kendaraan Dinas", not inVeh(me, X.veh), vx, vy, vz)
+                else
+                    X.blip("vehBlip", 225, 3, "Kendaraan Dinas", false)
+                end
+            end
+            X.partnerTick(me, px, py, pz, t)
+            X.sceneAssist(me, t)
+            X.vehTick(me, px, py, pz, t)
+            X.garageTick(me, px, py, pz, t)
+            X.returnTick(me, px, py, pz, t)
+        end
+        function X.reset()
+            X.dismiss(true)
+            X.spawnReq, X.menu, X.returning = nil, false, nil
+            local me = ped()
+            if X.veh and exists(X.veh) then
+                local inside = me and inVeh(me, X.veh)
+                if not inside then hideEntity(X.veh) end
+            end
+            X.veh = nil
+            X.blip("garageBlip", 357, 3, "Garasi Dinas Polisi", false)
+            X.blip("vehBlip", 225, 3, "Kendaraan Dinas", false)
+            X.wasOn = false
+        end
+    end
+
+    ----------------------------------------------------------------
     -- LOGIKA PER FRAME (tanpa while / WAIT)
     ----------------------------------------------------------------
     local function blockMenuKeys()
@@ -8728,6 +9392,13 @@ local function createPolisi()
             if not okA and now() - AIM.lastErrAt > 3000 then
                 AIM.lastErrAt = now()
                 notify("~r~[Todong] error: " .. tostring(errA))
+            end
+            if Polisi.ext and Polisi.ext.tick then
+                local okE, errE = pcall(Polisi.ext.tick, pedEntity)
+                if not okE and now() - (Polisi.ext.lastErrAt or 0) > 3000 then
+                    Polisi.ext.lastErrAt = now()
+                    notify("~r~[Divisi] error: " .. tostring(errE))
+                end
             end
         elseif #AIM.list > 0 then
             pcall(AIM.releaseAll)
@@ -14063,7 +14734,7 @@ local function createSupirBus()
     --   name = "..."  nama halte yang tampil di layar
     -- Mau tambah/ubah halte: cukup edit/sisipkan baris di sini, urutannya yang jadi rute.
     local ROUTE = {
-      { name = "Halte 1", x =  307.2, y =  -761.1, z = 29.2 },
+      { name = "Halte 1", x =  307.2, y =  -766.1, z = 29.2 },
       { name = "Halte 2", x =  114.0, y =  -785.0, z = 31.3 },
       { name = "Halte 3", x = -173.0, y =  -818.0, z = 31.0 },
       { name = "Halte 4", x = -712.8, y =  -827.6, z = 30.8 },
