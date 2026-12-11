@@ -14063,7 +14063,7 @@ local function createSupirBus()
     --   name = "..."  nama halte yang tampil di layar
     -- Mau tambah/ubah halte: cukup edit/sisipkan baris di sini, urutannya yang jadi rute.
     local ROUTE = {
-      { name = "Halte 1", x =  307.2, y =  -766.1, z = 29.2 },
+      { name = "Halte 1", x =  307.2, y =  -761.1, z = 29.2 },
       { name = "Halte 2", x =  114.0, y =  -785.0, z = 31.3 },
       { name = "Halte 3", x = -173.0, y =  -818.0, z = 31.0 },
       { name = "Halte 4", x = -712.8, y =  -827.6, z = 30.8 },
