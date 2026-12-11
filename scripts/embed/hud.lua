@@ -773,12 +773,13 @@ end
 -- ---------- penyegaran minimap (anti blank saat awal permainan) ----------
 -- Urutan per penyegaran: radar OFF 150 ms -> peta besar ON 300 ms -> peta besar OFF + zoom default.
 -- Memaksa game membangun ulang tekstur minimap, sama seperti yang terjadi saat naik kendaraan.
-local kick = { readySince = nil, done = 0, stage = 0, stageAt = 0 }
+local kick = { readySince = nil, done = 0, stage = 0, stageAt = 0, finished = false }
 local kickHide = false   -- true = updateRadar mematikan radar sebentar (tahap 1)
 
 local function radarKick()
     local list = CONFIG.RadarKickAtMs
     if type(list) ~= "table" or #list == 0 then return end
+    if kick.finished then return end      -- penyegaran cukup SEKALI per sesi (anti minimap kedip & bar bawaan muncul)
     local t = now()
     if screenBlocked() then
         -- pause / loading / fade: minimap di-reset game -> mulai hitung dari awal lagi
@@ -806,9 +807,9 @@ local function radarKick()
         if t - kick.stageAt >= 300 then
             N.SET_BIGMAP_ACTIVE(false, false)
             N.SET_RADAR_ZOOM(0)
-            mmHandle = nil            -- minta ulang handle scaleform minimap
             kick.done = kick.done + 1
             kick.stage = 0
+            if kick.done >= #list then kick.finished = true end
         end
     end
 end
@@ -835,6 +836,16 @@ _G.HudResync = function()
     mmHandle = nil
 end
 
+-- kirim perintah sembunyikan bar HP/armor bawaan ke scaleform minimap
+local function sendHideBars(h)
+    if truthy(N.BEGIN_SCALEFORM_MOVIE_METHOD(h, "SETUP_HEALTH_ARMOUR")) then
+        N.SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT(3)
+        N.END_SCALEFORM_MOVIE_METHOD()
+        return true
+    end
+    return false
+end
+
 -- Dipanggil dari onFrame() TIAP frame, di luar frame()/pcall HUD.
 local function radarMaintain()
     if not CONFIG.HideNativeBars then return end
@@ -849,21 +860,21 @@ local function radarMaintain()
         mmArmed = true
     end
 
+    -- handle belum ada / belum siap: minta lagi (jeda cuma 100 ms, bukan 1 detik)
     if not validHandle(mmHandle) then
-        if t - mmLastReq > 1000 then
-            mmLastReq = t
-            mmHandle = N.REQUEST_SCALEFORM_MOVIE("minimap")
-        end
-        return
+        if t - mmLastReq < 100 then return end
+        mmLastReq = t
+        mmHandle = N.REQUEST_SCALEFORM_MOVIE("minimap")
+        if not validHandle(mmHandle) then return end
     end
     local loaded = N.HAS_SCALEFORM_MOVIE_LOADED(mmHandle)
     if loaded ~= nil and not truthy(loaded) then return end
 
-    if truthy(N.BEGIN_SCALEFORM_MOVIE_METHOD(mmHandle, "SETUP_HEALTH_ARMOUR")) then
-        N.SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT(3)
-        N.END_SCALEFORM_MOVIE_METHOD()
-    else
-        mmHandle = nil
+    -- tiap frame. Kalau gagal (handle basi setelah pause/loading), minta ulang & coba lagi di frame yang sama
+    if not sendHideBars(mmHandle) then
+        mmLastReq = t
+        mmHandle = N.REQUEST_SCALEFORM_MOVIE("minimap")
+        if validHandle(mmHandle) then sendHideBars(mmHandle) end
     end
 end
 
@@ -1230,14 +1241,17 @@ end
 -- ============================================================
 -- sambung ke onFrame/onShutdown yang sudah ada (jisung_script, menu, dll) supaya tidak tertimpa
 local prevOnFrame = onFrame
+local wasCinema = false
 function onFrame()
     if prevOnFrame then prevOnFrame() end
     if _G.CinemaActive then
+        wasCinema = true
         -- Mode Sinematik mengatur radar sendiri
         radarVisible = false
         kickHide, kick.stage = false, 0
         return                                  -- HUD buatan disembunyikan
     end
+    if wasCinema then wasCinema = false; radarVisible = true end   -- radar dinyalakan lagi oleh mode sinematik
     -- Selalu dijalankan (terpisah dari HUD buatan): error di HUD tidak boleh melewatkan frame
     pcall(radarKick)
     pcall(radarMaintain)
