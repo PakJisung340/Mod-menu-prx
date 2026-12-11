@@ -19014,9 +19014,9 @@ local function createSupirBus()
       { name = "Halte 1", x =  307.0, y =  -766.0, z = 29.2 },
       { name = "Halte 2", x =  114.0, y =  -785.0, z = 31.3 },
       { name = "Halte 3", x = -173.0, y =  -818.0, z = 31.0 },
-      { name = "Halte 4", x = -271.5, y =  -824.4, z = 31.7 },
+      { name = "Halte 4", x = -692.0, y =  -670.0, z = 30.8 },
       { name = "Halte 5", x = -503.0, y =  -668.0, z = 33.0 },
-      { name = "Halte 6", x = -692.0, y =  -670.0, z = 30.8 },
+      { name = "Halte 6", x = -271.5, y =  -824.4, z = 31.7 },
       { name = "Halte 7", x = -250.0, y =  -887.0, z = 30.6 },
       { name = "Halte 8", x =  355.0, y = -1064.0, z = 29.4 },
       -- TERAKHIR: terminal pengambilan bus. Tidak digeser; di sini job selesai.
