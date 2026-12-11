@@ -115,6 +115,13 @@ local CONFIG = {
     -- Kalau minimap blank saat baru masuk game, naikkan (mis. 6000).
     NativeBarsDelayMs = 3000,
 
+    -- Minimap BLANK saat baru masuk game (jalan kaki), baru muncul setelah naik kendaraan:
+    -- minimap bawaan belum "bangun". Script menyegarkannya sendiri begitu layar siap, lalu
+    -- mengulang di waktu (ms sejak layar siap) yang tercantum di bawah. {} atau nil = matikan.
+    -- Saat penyegaran peta besar tampil sekilas (+-0,3 detik) -- itu normal.
+    -- Kalau masih blank: tambah waktu, mis. { 2500, 7000, 12000 }.
+    RadarKickAtMs = { 2000, 6000 },
+
     -- "key"    = titik hijau selama tombol TalkKey ditahan (untuk single player: native tidak bisa
     --            membaca mic, dan NETWORK_IS_PLAYER_TALKING malah membaca suara karakter/NPC)
     -- "native" = pakai NETWORK_IS_PLAYER_TALKING (untuk online dengan voice chat mumble)
@@ -763,6 +770,49 @@ local function screenBlocked()
     return false
 end
 
+-- ---------- penyegaran minimap (anti blank saat awal permainan) ----------
+-- Urutan per penyegaran: radar OFF 150 ms -> peta besar ON 300 ms -> peta besar OFF + zoom default.
+-- Memaksa game membangun ulang tekstur minimap, sama seperti yang terjadi saat naik kendaraan.
+local kick = { readySince = nil, done = 0, stage = 0, stageAt = 0 }
+local kickHide = false   -- true = updateRadar mematikan radar sebentar (tahap 1)
+
+local function radarKick()
+    local list = CONFIG.RadarKickAtMs
+    if type(list) ~= "table" or #list == 0 then return end
+    local t = now()
+    if screenBlocked() then
+        -- pause / loading / fade: minimap di-reset game -> mulai hitung dari awal lagi
+        if kick.stage == 2 then N.SET_BIGMAP_ACTIVE(false, false) end
+        kick.readySince, kick.done, kick.stage = nil, 0, 0
+        kickHide = false
+        return
+    end
+    if kick.readySince == nil then kick.readySince = t end
+    if kick.stage == 0 then
+        local nextAt = list[kick.done + 1]
+        if nextAt and t - kick.readySince >= nextAt then
+            kick.stage, kick.stageAt = 1, t
+        end
+        return
+    end
+    if kick.stage == 1 then
+        kickHide = true
+        if t - kick.stageAt >= 150 then
+            kickHide = false
+            kick.stage, kick.stageAt = 2, t
+        end
+    elseif kick.stage == 2 then
+        N.SET_BIGMAP_ACTIVE(true, false)
+        if t - kick.stageAt >= 300 then
+            N.SET_BIGMAP_ACTIVE(false, false)
+            N.SET_RADAR_ZOOM(0)
+            mmHandle = nil            -- minta ulang handle scaleform minimap
+            kick.done = kick.done + 1
+            kick.stage = 0
+        end
+    end
+end
+
 local function updateRadar(inVeh, veh, warm)
     local t = now()
     local show
@@ -775,6 +825,7 @@ local function updateRadar(inVeh, veh, warm)
         end
     end
 
+    if kickHide then show = false end     -- tahap 1 penyegaran minimap
     N.DISPLAY_RADAR(show)                 -- tiap frame, tanpa cache
     radarVisible = show
 end
@@ -1184,9 +1235,11 @@ function onFrame()
     if _G.CinemaActive then
         -- Mode Sinematik mengatur radar sendiri
         radarVisible = false
+        kickHide, kick.stage = false, 0
         return                                  -- HUD buatan disembunyikan
     end
     -- Selalu dijalankan (terpisah dari HUD buatan): error di HUD tidak boleh melewatkan frame
+    pcall(radarKick)
     pcall(radarMaintain)
     local ok, err = pcall(frame)
     if not ok then
