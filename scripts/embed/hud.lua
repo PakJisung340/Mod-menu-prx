@@ -100,21 +100,14 @@ local CONFIG = {
     StaminaSimRegen = 6.0,    -- detik diam/jalan sampai bar penuh lagi
     StaminaRecover  = 0.30,   -- setelah habis, sprint baru boleh lagi saat bar >= 30%
 
-    -- sembunyikan bar HP/armor ASLI GTA (yang menempel di minimap), sisakan bar HUD baru
-    HideNativeBars = true,
-
-    -- true = minimap SELALU tampil (jalan kaki maupun di kendaraan, termasuk sepeda); bar HP/armor bawaan
-    -- GTA tetap disembunyikan. false = perilaku lama (radar hanya di kendaraan, mati saat jalan kaki).
+    -- true = minimap SELALU tampil (jalan kaki maupun di kendaraan, termasuk sepeda). Bar HP/armor bawaan
+    -- GTA disembunyikan oleh hide_bar.lua. false = perilaku lama (radar hanya di kendaraan, mati saat jalan kaki).
     RadarAlways = true,
 
     -- Minimap kosong saat pertama naik kendaraan: radar sengaja dimatikan saat jalan kaki, jadi minimap
     -- bawaan belum sempat siap. Selama N frame pertama setelah layar tampil, radar dibiarkan menyala
     -- (60 frame ~ 1 detik). Setelah itu baru disembunyikan lagi saat jalan kaki. 0 = matikan fitur ini.
     RadarWarmupFrames = 240,
-    -- jeda (ms) setelah layar siap sebelum script PERTAMA KALI menyentuh scaleform "minimap".
-    -- Kalau minimap blank saat baru masuk game, naikkan (mis. 6000).
-    NativeBarsDelayMs = 3000,
-
     -- Minimap BLANK saat baru masuk game (jalan kaki), baru muncul setelah naik kendaraan:
     -- minimap bawaan belum "bangun". Script menyegarkannya sendiri begitu layar siap, lalu
     -- mengulang di waktu (ms sejak layar siap) yang tercantum di bawah. {} atau nil = matikan.
@@ -735,20 +728,11 @@ local function seatbeltCore(ped, veh)
 end
 
 -- ============================================================
---  RADAR / MINIMAP + SEMBUNYIKAN BAR HP/STAMINA BAWAAN GTA  (ditulis ulang)
+--  RADAR / MINIMAP
 -- ============================================================
--- Caranya sederhana: nyalakan radar, minta scaleform "minimap" sekali, lalu panggil
--- SETUP_HEALTH_ARMOUR 3 tiap frame. Peta besar (SET_BIGMAP_ACTIVE) TIDAK disentuh.
+-- Bar HP/armor bawaan GTA disembunyikan oleh hide_bar.lua (script terpisah), bukan di sini.
 
-local mmHandle     = nil
-local mmLastReq    = 0
-local mmReadyAt    = nil    -- sejak kapan radar tampil di layar yang siap
-local mmArmed      = false  -- jeda awal sudah lewat
 local radarVisible = false  -- status radar yang KITA terapkan di frame terakhir
-
-local function validHandle(h)
-    return tonumber(h) ~= nil and tonumber(h) ~= 0
-end
 
 -- masa pemanasan: true selama minimap bawaan masih perlu waktu untuk siap setelah masuk game
 local function warmupActive()
@@ -831,52 +815,8 @@ local function updateRadar(inVeh, veh, warm)
     radarVisible = show
 end
 
--- dipanggil script lain: minta ulang handle scaleform
-_G.HudResync = function()
-    mmHandle = nil
-end
-
--- kirim perintah sembunyikan bar HP/armor bawaan ke scaleform minimap
-local function sendHideBars(h)
-    if truthy(N.BEGIN_SCALEFORM_MOVIE_METHOD(h, "SETUP_HEALTH_ARMOUR")) then
-        N.SCALEFORM_MOVIE_METHOD_ADD_PARAM_INT(3)
-        N.END_SCALEFORM_MOVIE_METHOD()
-        return true
-    end
-    return false
-end
-
--- Dipanggil dari onFrame() TIAP frame, di luar frame()/pcall HUD.
-local function radarMaintain()
-    if not CONFIG.HideNativeBars then return end
-    local t = now()
-    if screenBlocked() or not radarVisible then
-        if not mmArmed then mmReadyAt = nil end
-        return
-    end
-    if not mmArmed then
-        mmReadyAt = mmReadyAt or t
-        if t - mmReadyAt < (tonumber(CONFIG.NativeBarsDelayMs) or 0) then return end
-        mmArmed = true
-    end
-
-    -- handle belum ada / belum siap: minta lagi (jeda cuma 100 ms, bukan 1 detik)
-    if not validHandle(mmHandle) then
-        if t - mmLastReq < 100 then return end
-        mmLastReq = t
-        mmHandle = N.REQUEST_SCALEFORM_MOVIE("minimap")
-        if not validHandle(mmHandle) then return end
-    end
-    local loaded = N.HAS_SCALEFORM_MOVIE_LOADED(mmHandle)
-    if loaded ~= nil and not truthy(loaded) then return end
-
-    -- tiap frame. Kalau gagal (handle basi setelah pause/loading), minta ulang & coba lagi di frame yang sama
-    if not sendHideBars(mmHandle) then
-        mmLastReq = t
-        mmHandle = N.REQUEST_SCALEFORM_MOVIE("minimap")
-        if validHandle(mmHandle) then sendHideBars(mmHandle) end
-    end
-end
+-- dipertahankan supaya script lain yang memanggil HudResync() tidak error (tidak ada handle lagi di sini)
+_G.HudResync = function() end
 
 -- ---------- suara ----------
 local function myVoiceIndex()
@@ -1212,7 +1152,6 @@ local function frame()
 
     local warm = warmupActive()
     updateRadar(inVeh, veh, warm)
-    -- bar HP/armor bawaan disembunyikan dari onFrame() (lihat radarMaintain), bukan di sini
     updateVoice()
     alcoholTick()
 
@@ -1254,7 +1193,6 @@ function onFrame()
     if wasCinema then wasCinema = false; radarVisible = true end   -- radar dinyalakan lagi oleh mode sinematik
     -- Selalu dijalankan (terpisah dari HUD buatan): error di HUD tidak boleh melewatkan frame
     pcall(radarKick)
-    pcall(radarMaintain)
     local ok, err = pcall(frame)
     if not ok then
         err = tostring(err)
