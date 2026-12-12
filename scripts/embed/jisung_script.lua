@@ -8090,6 +8090,7 @@ local function createPolisi()
     end
     local function ctrlPressed(c)
         if Polisi.pot and Polisi.pot.menu then return false end   -- menu radio/backup terbuka: tombol lain diabaikan
+        if Polisi.tm and Polisi.tm.open then return false end     -- menu tahanan (Stop The Ped) terbuka
         return truthy(ncall("IS_DISABLED_CONTROL_JUST_PRESSED", 0, c))
     end
     -- Matikan aksi asli tombol yang dipakai (supaya tidak ikut: lompat/sprint saat X, roda karakter /
@@ -8184,7 +8185,9 @@ local function createPolisi()
             ncall("TASK_PLAY_ANIM", me, CFG.dict, "a_uncuff", 8.0, -8.0, 2200, 0, 0.0, false, false, false)
         end
         C.stats.arrested = C.stats.arrested + 1
+        s.processed = isTicket   -- borgol asli: kasus baru selesai setelah tahanan diproses lewat menu (D-pad Kanan)
         notify((C.call and C.call.cuffMsg) or "~g~[Patroli] Tersangka diborgol.")
+        if not isTicket then notify("~b~[Patroli] Dekati tahanan + D-pad KANAN untuk menu (cek, geledah, escort, dll).") end
         say("cuff")
     end
 
@@ -8516,7 +8519,7 @@ local function createPolisi()
         -- tersangka yang diborgol "dibawa unit transport": disembunyikan sebentar lagi
         for _, s in ipairs(C.sus) do
             if s.st == "cuffed" and exists(s.ped) then
-                s.takeAt = t + 5000
+                if s.transported then lingerAdd(s.ped) else s.takeAt = t + 5000 end
             end
         end
         for _, e in ipairs(C.ents) do lingerAdd(e) end
@@ -8526,6 +8529,7 @@ local function createPolisi()
         C.backup, C.backupUsed = nil, false
         hideCallBlip()
         releaseModels()
+        if Polisi.tm and Polisi.tm.reset then Polisi.tm.reset() end
         C.phase, C.wrapAt = "wrap", t + 3500
         C.call, C.loc, C.need = nil, nil, nil
     end
@@ -8573,6 +8577,7 @@ local function createPolisi()
         C.aim.ped = nil
         hideCallBlip()
         releaseModels()
+        if Polisi.tm and Polisi.tm.reset then Polisi.tm.reset() end
         if Polisi.ext and Polisi.ext.reset then pcall(Polisi.ext.reset) end
         if Polisi.tl and Polisi.tl.reset then pcall(Polisi.tl.reset) end
         if Polisi.op and Polisi.op.reset then pcall(Polisi.op.reset) end
@@ -8729,13 +8734,348 @@ local function createPolisi()
         return alive, resolved, nearCuff, nearSus
     end
 
+    ----------------------------------------------------------------
+    -- MENU TAHANAN "Stop The Ped"  (Polisi.tm)
+    --   Dekati tersangka yang SUDAH diborgol -> D-pad KANAN -> menu aksi (seperti LSPDFR Stop The Ped).
+    --   Kasus baru dianggap selesai (Kode 4) setelah semua tahanan DIPROSES:
+    --   Request Escort Vehicle (dibawa unit) atau Release Handcuff (dilepas).
+    --   Semua fungsi disimpan di tabel T (bukan local) supaya batas 200 local tidak terlewati.
+    ----------------------------------------------------------------
+    do
+        local T = { open = false, cur = 1, s = nil, esc = 1, timers = {}, tr = nil, busyUntil = 0, grabAt = 0 }
+        Polisi.tm = T
+        T.DICTS = { "mp_arresting", "random@arrests", "anim@gangops@facility@servers@bodysearch@" }
+        T.NAMES = { "Budi Santoso", "Agus Prasetyo", "Rizky Maulana", "Dedi Kurniawan", "Joko Susilo",
+                    "Andi Wijaya", "Hendra Saputra", "Yusuf Hidayat", "Rudi Hartono", "Bayu Nugroho" }
+        T.ESC = { { label = "P. Transport", veh = "policet",   crew = "s_m_y_cop_01" },
+                  { label = "Ambulans",     veh = "ambulance", crew = "s_m_m_paramedic_01" } }
+        T.WHITE, T.GREEN, T.ORANGE = { 255, 255, 255 }, { 90, 225, 110 }, { 255, 150, 40 }
+        T.ITEMS = {
+            { id = "check",    label = "Request Ped Check to Dispatch", col = T.WHITE },
+            { id = "grab",     label = "Move The Ped",                  col = T.WHITE },
+            { id = "kneel",    label = "Kneel The Ped Down",            col = T.WHITE },
+            { id = "question", label = "Question The Ped",              col = T.GREEN },
+            { id = "pat",      label = "Pat Down The Ped",              col = T.GREEN },
+            { id = "breath",   label = "Breathalyzer Test",             col = T.GREEN },
+            { id = "drug",     label = "Drug Swab Test",                col = T.GREEN },
+            { id = "escort",   label = "Request Escort Vehicle",        col = T.WHITE },
+            { id = "release",  label = "Release Handcuff",              col = T.ORANGE },
+        }
+        T.ANSWERS = { "Saya cuma lewat sini, Pak, sumpah!", "Itu bukan punya saya, Pak.", "Saya baru pulang kerja, Pak.",
+                      "Saya nggak tahu apa-apa soal itu.", "Maaf Pak, saya khilaf...", "Saya mau bicara sama pengacara saya." }
+
+        function T.pr(c) return truthy(ncall("IS_DISABLED_CONTROL_JUST_PRESSED", 0, c)) end
+        function T.later(ms, fn) T.timers[#T.timers + 1] = { at = now() + ms, fn = fn } end
+        function T.play(ped, dict, anim, flag, dur)
+            if not truthy(ncall("HAS_ANIM_DICT_LOADED", dict)) then return false end
+            ncall("TASK_PLAY_ANIM", ped, dict, anim, 8.0, -8.0, dur or -1, flag, 0.0, false, false, false)
+            return true
+        end
+        function T.cuffIdle(ped) T.play(ped, "mp_arresting", "idle", 49, -1) end
+        function T.reset()
+            T.open, T.s, T.timers, T.tr = false, nil, {}, nil
+        end
+
+        -- hitung tahanan yang belum diproses + cari yang terdekat (<= 3 m)
+        function T.scan(me, px, py, pz)
+            local pending, near, nd = 0, nil, 3.0
+            for _, s in ipairs(C.sus) do
+                if s.st == "cuffed" and not s.processed then
+                    if (not exists(s.ped)) or isDead(s.ped) then
+                        s.processed = true
+                    else
+                        local d = distToPoint(s.ped, px, py, pz)
+                        if d > 220.0 then
+                            s.processed = true      -- ditinggal jauh: dianggap sudah diserahkan
+                        else
+                            pending = pending + 1
+                            if d <= nd then near, nd = s, d end
+                        end
+                    end
+                end
+            end
+            return pending, near
+        end
+
+        function T.openFor(s)
+            for _, d in ipairs(T.DICTS) do ncall("REQUEST_ANIM_DICT", d) end
+            s.name = s.name or T.NAMES[math.random(#T.NAMES)]
+            T.open, T.s, T.cur = true, s, 1
+        end
+
+        ---------------- AKSI ----------------
+        function T.act(id, s, me)
+            local t = now()
+            if t < T.busyUntil then notify("~y~[Tahanan] Tunggu sebentar...") return end
+            local who = s.name or "Tahanan"
+            if id == "check" then
+                T.busyUntil = t + 3500
+                notify("~b~[Dispatch] Menghubungi dispatch, cek identitas " .. who .. "...")
+                T.later(3500, function()
+                    local r = math.random()
+                    if r < 0.65 then notify("~g~[Dispatch] " .. who .. ": tidak ada catatan kriminal, tidak ada surat perintah.")
+                    elseif r < 0.88 then s.warrant = true; notify("~r~[Dispatch] " .. who .. ": ADA surat perintah penangkapan aktif!")
+                    else s.warrant = true; notify("~o~[Dispatch] " .. who .. ": residivis, pernah tersangkut kasus serupa.") end
+                end)
+            elseif id == "grab" then
+                if not exists(s.ped) then return end
+                s.grab = not s.grab
+                ncall("CLEAR_PED_TASKS", s.ped)
+                if s.grab then
+                    s.kneel = false
+                    ncall("TASK_FOLLOW_TO_OFFSET_OF_ENTITY", s.ped, me, 0.0, -1.1, 0.0, 1.0, -1, 1.2, true)
+                    T.cuffIdle(s.ped)
+                    notify("~g~[Tahanan] " .. who .. " digiring. Buka menu lagi untuk melepas.")
+                else
+                    ncall("TASK_STAND_STILL", s.ped, -1)
+                    T.cuffIdle(s.ped)
+                    notify("~y~[Tahanan] " .. who .. " berhenti.")
+                end
+            elseif id == "kneel" then
+                if not exists(s.ped) then return end
+                s.grab = false
+                s.kneel = not s.kneel
+                ncall("CLEAR_PED_TASKS", s.ped)
+                if s.kneel then
+                    if not T.play(s.ped, "random@arrests", "kneeling_arrest_idle", 1, -1) then
+                        s.kneel = false; notify("~y~[Tahanan] Animasi berlutut belum termuat, coba lagi.") return
+                    end
+                    notify("~g~[Tahanan] " .. who .. " disuruh berlutut.")
+                else
+                    T.play(s.ped, "random@arrests", "kneeling_arrest_get_up", 0, 2500)
+                    T.busyUntil = t + 2600
+                    T.later(2600, function() if exists(s.ped) and not s.kneel then T.cuffIdle(s.ped) end end)
+                    notify("~y~[Tahanan] " .. who .. " disuruh berdiri.")
+                end
+            elseif id == "question" then
+                local a = T.ANSWERS[math.random(#T.ANSWERS)]
+                if C.call and C.call.drunk then a = "Cuma minum dua gelas, Pak, beneran." end
+                notify("~y~[Tanya] " .. who .. ": " .. a)
+            elseif id == "pat" then
+                T.busyUntil = t + 3800
+                ncall("TASK_TURN_PED_TO_FACE_ENTITY", me, s.ped, 600)
+                T.later(700, function() T.play(me, "anim@gangops@facility@servers@bodysearch@", "player_search", 0, 3000) end)
+                notify("~b~[Tahanan] Menggeledah " .. who .. "...")
+                T.later(3800, function()
+                    local r = math.random()
+                    if r < 0.45 then notify("~g~[Geledah] Bersih, tidak ada barang berbahaya.")
+                    elseif r < 0.70 then notify("~g~[Geledah] Hanya dompet dan ponsel.")
+                    elseif r < 0.85 then notify("~o~[Geledah] Ditemukan pisau lipat, barang disita.")
+                    else s.drugs = true; notify("~r~[Geledah] Ditemukan paket narkoba, barang disita.") end
+                end)
+            elseif id == "breath" then
+                T.busyUntil = t + 3500
+                notify("~b~[Tes] " .. who .. " meniup alat breathalyzer...")
+                T.later(3500, function()
+                    local drunk = C.call and C.call.drunk
+                    local v = drunk and (0.09 + math.random() * 0.14) or (math.random() * 0.03)
+                    local txt = string.format("%.2f", v)
+                    if v >= 0.08 then notify("~r~[Breathalyzer] BAC " .. txt .. " - POSITIF (di atas batas 0.08).")
+                    else notify("~g~[Breathalyzer] BAC " .. txt .. " - negatif.") end
+                end)
+            elseif id == "drug" then
+                T.busyUntil = t + 4000
+                notify("~b~[Tes] Mengambil sampel usap narkoba dari " .. who .. "...")
+                T.later(4000, function()
+                    local pos = s.drugs and (math.random() < 0.9) or (math.random() < 0.08)
+                    if pos then s.drugs = true; notify("~r~[Drug Swab] POSITIF narkoba.")
+                    else notify("~g~[Drug Swab] Negatif.") end
+                end)
+            elseif id == "escort" then
+                if T.tr then notify("~y~[Patroli] Unit sudah dalam perjalanan.") return end
+                local e = T.ESC[T.esc]
+                local vh, ch = wantModel(e.veh), wantModel(e.crew)
+                if not (vh and ch) then notify("~r~[Patroli] Gagal meminta unit (hash model).") return end
+                ncall("REQUEST_MODEL", vh)
+                ncall("REQUEST_MODEL", ch)
+                local px, py, pz = getCoords(me)
+                local ph = ncall("GET_ENTITY_HEADING", me)
+                ph = (type(ph) == "number") and ph or 0.0
+                local sx, sy = offsetXY(px, py, ph + 90.0, 0.0, -110.0)
+                T.tr = { s = s, vh = vh, ch = ch, x = sx, y = sy, z = pz, h = ph, state = "load", at = t, label = e.label }
+                s.grab, s.kneel = false, false
+                T.open = false
+                notify("~b~[Patroli] Unit " .. e.label .. " diminta, menuju lokasimu.")
+            elseif id == "release" then
+                if exists(s.ped) then
+                    ncall("SET_ENABLE_HANDCUFFS", s.ped, false)
+                    ncall("CLEAR_PED_TASKS", s.ped)
+                    ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", s.ped, false)
+                    ncall("TASK_WANDER_STANDARD", s.ped, 10.0, 10)
+                end
+                s.st, s.processed, s.grab, s.kneel = "dispersed", true, false, false
+                C.stats.arrested = math.max(0, C.stats.arrested - 1)
+                T.open = false
+                notify("~y~[Tahanan] " .. who .. " dilepas. Borgol dibuka.")
+            end
+        end
+
+        ---------------- UNIT TRANSPORT ----------------
+        function T.trTick(me, px, py, pz, t)
+            local R = T.tr
+            if not R then return end
+            local s = R.s
+            if not exists(s.ped) then T.tr = nil return end
+            if R.state == "load" then
+                if truthy(ncall("HAS_MODEL_LOADED", R.vh)) and truthy(ncall("HAS_MODEL_LOADED", R.ch)) then
+                    local v = ncall("CREATE_VEHICLE", R.vh, R.x, R.y, R.z + 1.0, R.h, false, false, false)
+                    if type(v) ~= "number" or v == 0 then notify("~r~[Patroli] Unit gagal dibuat.") T.tr = nil return end
+                    ncall("SET_ENTITY_AS_MISSION_ENTITY", v, true, true)
+                    track(v)
+                    ncall("SET_VEHICLE_ON_GROUND_PROPERLY", v)
+                    ncall("SET_VEHICLE_SIREN", v, true)
+                    local d = ncall("CREATE_PED_INSIDE_VEHICLE", v, 6, R.ch, -1, false, false)
+                    if type(d) ~= "number" or d == 0 then notify("~r~[Patroli] Sopir unit gagal dibuat.") T.tr = nil return end
+                    ncall("SET_ENTITY_AS_MISSION_ENTITY", d, true, true)
+                    track(d)
+                    R.veh, R.drv, R.state, R.driveAt = v, d, "come", 0
+                elseif t - R.at > 8000 then
+                    notify("~r~[Patroli] Unit tidak tersedia. Coba minta lagi.")
+                    T.tr = nil
+                end
+            elseif R.state == "come" then
+                if t >= R.driveAt then
+                    R.driveAt = t + 4000
+                    ncall("TASK_VEHICLE_DRIVE_TO_COORD", R.drv, R.veh, px, py, pz, 28.0, 0, R.vh, 786603, 6.0, 1.0)
+                end
+                local near = distBetween(R.veh, me) < 15.0
+                if near or t - R.at > 60000 then
+                    if not near then
+                        local ph = ncall("GET_ENTITY_HEADING", me)
+                        local bx, by = offsetXY(px, py, ((type(ph) == "number") and ph or 0.0) + 90.0, 0.0, -9.0)
+                        ncall("SET_ENTITY_COORDS_NO_OFFSET", R.veh, bx, by, pz + 0.5, false, false, false)
+                        ncall("SET_VEHICLE_ON_GROUND_PROPERLY", R.veh)
+                    end
+                    ncall("TASK_VEHICLE_TEMP_ACTION", R.drv, R.veh, 27, 10000)
+                    ncall("SET_VEHICLE_SIREN", R.veh, false)
+                    ncall("CLEAR_PED_TASKS", s.ped)
+                    ncall("TASK_ENTER_VEHICLE", s.ped, R.veh, 15000, 1, 1.0, 1, 0)
+                    R.state, R.boardAt = "board", t
+                    notify("~b~[Patroli] Unit tiba. Tahanan dimasukkan ke kendaraan.")
+                end
+            elseif R.state == "board" then
+                local inside = truthy(ncall("IS_PED_IN_VEHICLE", s.ped, R.veh, false))
+                if inside or t - R.boardAt > 14000 then
+                    if not inside then
+                        ncall("SET_PED_INTO_VEHICLE", s.ped, R.veh, 1)
+                        if not truthy(ncall("IS_PED_IN_VEHICLE", s.ped, R.veh, false)) then hideEntity(s.ped) end
+                    end
+                    s.processed, s.transported = true, true
+                    ncall("TASK_VEHICLE_DRIVE_WANDER", R.drv, R.veh, 22.0, 786603)
+                    ncall("SET_PED_KEEP_TASK", R.drv, true)
+                    notify("~g~[Patroli] " .. (s.name or "Tahanan") .. " dibawa unit " .. R.label .. ".")
+                    T.tr = nil
+                end
+            end
+        end
+
+        ---------------- GAMBAR MENU ----------------
+        function T.txt(text, x, y, scale, c, font, mode, rx)
+            ncall("SET_TEXT_FONT", font or 4)
+            ncall("SET_TEXT_SCALE", 0.0, scale)
+            ncall("SET_TEXT_COLOUR", c[1], c[2], c[3], 255)
+            if (c[1] + c[2] + c[3]) > 0 then ncall("SET_TEXT_OUTLINE") end
+            if mode == "c" then ncall("SET_TEXT_CENTRE", true) end
+            if mode == "r" then
+                ncall("SET_TEXT_RIGHT_JUSTIFY", true)
+                ncall("SET_TEXT_WRAP", 0.0, rx)
+            end
+            ncall("BEGIN_TEXT_COMMAND_DISPLAY_TEXT", "STRING")
+            ncall("ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME", text)
+            ncall("END_TEXT_COMMAND_DISPLAY_TEXT", x, y, 0)
+        end
+        function T.draw(s)
+            local L, W, top, rowH = 0.02, 0.17, 0.08, 0.029
+            local cx, rx = L + W / 2, L + W - 0.006
+            ncall("DRAW_RECT", cx, top + 0.04, W, 0.08, 12, 40, 120, 235)
+            T.txt("Stop The Ped", cx, top + 0.012, 0.85, T.WHITE, 7, "c")
+            local y = top + 0.08
+            ncall("DRAW_RECT", cx, y + rowH / 2, W, rowH, 0, 0, 0, 205)
+            T.txt("PED ACTION MENU", L + 0.006, y + 0.004, 0.30, { 255, 230, 120 })
+            T.txt(s.name or "", rx, y + 0.004, 0.30, { 200, 200, 200 }, 4, "r", rx)
+            y = y + rowH
+            for i, it in ipairs(T.ITEMS) do
+                local sel = (i == T.cur)
+                local cy = y + rowH / 2
+                if sel then ncall("DRAW_RECT", cx, cy, W, rowH, 255, 255, 255, 240)
+                else ncall("DRAW_RECT", cx, cy, W, rowH, 0, 0, 0, 190) end
+                local col = sel and { 0, 0, 0 } or it.col
+                T.txt(it.label, L + 0.006, cy - 0.013, 0.33, col)
+                local right
+                if it.id == "grab" then right = s.grab and "Lepas" or "Grab"
+                elseif it.id == "kneel" then right = s.kneel and "Berdiri" or nil
+                elseif it.id == "escort" then right = "< " .. T.ESC[T.esc].label .. " >"
+                elseif it.id == "release" then right = "Let Go" end
+                if right then T.txt(right, rx, cy - 0.013, 0.33, col, 4, "r", rx) end
+                y = y + rowH
+            end
+            ncall("DRAW_RECT", cx, y + 0.014, W, 0.028, 20, 20, 20, 220)
+            T.txt("Atas/Bawah  X: pilih  Kiri/Kanan: ganti  Bulat: tutup", L + 0.006, y + 0.003, 0.25, { 200, 200, 200 })
+        end
+
+        ---------------- TICK (dipanggil dari sceneTick) ----------------
+        function T.tick(me, px, py, pz, t, near)
+            -- timer tertunda
+            for i = #T.timers, 1, -1 do
+                local tm = T.timers[i]
+                if t >= tm.at then table.remove(T.timers, i); pcall(tm.fn) end
+            end
+            T.trTick(me, px, py, pz, t)
+            -- jaga tahanan yang sedang digiring
+            if t >= T.grabAt then
+                T.grabAt = t + 1500
+                for _, s in ipairs(C.sus) do
+                    if s.grab and s.st == "cuffed" and not s.processed and exists(s.ped) then
+                        if distToPoint(s.ped, px, py, pz) > 4.0 then
+                            ncall("TASK_FOLLOW_TO_OFFSET_OF_ENTITY", s.ped, me, 0.0, -1.1, 0.0, 1.0, -1, 1.2, true)
+                        end
+                        if not truthy(ncall("IS_ENTITY_PLAYING_ANIM", s.ped, "mp_arresting", "idle", 3)) then T.cuffIdle(s.ped) end
+                    end
+                end
+            end
+            if not T.open then
+                if near then
+                    lockCtrls({ 175 })
+                    if ctrlPressed(175) then T.openFor(near) end
+                end
+                return
+            end
+            -- menu terbuka
+            local s = T.s
+            if (not s) or s.processed or (not exists(s.ped)) or distToPoint(s.ped, px, py, pz) > 5.0
+               or truthy(ncall("IS_PED_IN_ANY_VEHICLE", me, false)) then
+                T.open = false
+                return
+            end
+            lockCtrls({ 172, 173, 174, 175, 201, 202 })
+            T.draw(s)
+            local n = #T.ITEMS
+            if T.pr(172) then T.cur = (T.cur - 2) % n + 1 end
+            if T.pr(173) then T.cur = T.cur % n + 1 end
+            if T.ITEMS[T.cur].id == "escort" then
+                if T.pr(175) then T.esc = T.esc % #T.ESC + 1 end
+                if T.pr(174) then T.esc = (T.esc - 2) % #T.ESC + 1 end
+            end
+            if T.pr(202) then T.open = false return end
+            if T.pr(201) then T.act(T.ITEMS[T.cur].id, s, me) end
+        end
+    end
+
     local function sceneTick(me, px, py, pz, t)
         lockCtrls({ 174 })
         local aimTgt = aimTarget(me)
         local alive, _, nearCuff, nearSus = updateSuspects(me, px, py, pz, t, aimTgt)
         local def = C.call
+        local TM = Polisi.tm
+        local pending, tmNear = 0, nil
+        if TM then
+            pending, tmNear = TM.scan(me, px, py, pz)
+            TM.tick(me, px, py, pz, t, tmNear)
+        end
         -- X borgol
-        if nearCuff and nearSus then
+        if TM and TM.open then
+            -- menu tahanan terbuka: semua tombol dipakai menu
+        elseif nearCuff and nearSus then
             lockCtrls({ 201 })
             drawHelpText("~INPUT_FRONTEND_ACCEPT~ " .. (def.cuffText or "Borgol tersangka"))
             if ctrlPressed(201) then cuff(nearSus, me) end
@@ -8768,6 +9108,10 @@ local function createPolisi()
                     if not trouble then notify(def.okMsg or "~g~[Patroli] Mereka membubarkan diri.") end
                 end
             end
+        elseif tmNear then
+            drawHelpText("~INPUT_FRONTEND_RIGHT~ Menu tahanan   ~INPUT_FRONTEND_DOWN~ Backup")
+        elseif alive == 0 and pending > 0 then
+            drawHelpText("Dekati tahanan + ~INPUT_FRONTEND_RIGHT~ Menu tahanan (Escort / Release) untuk menutup kasus   ~INPUT_FRONTEND_LEFT~ Batalkan")
         else
             -- petunjuk tombol
             drawHelpText("~INPUT_FRONTEND_UP~ Radio   ~INPUT_FRONTEND_DOWN~ Backup   ~INPUT_FRONTEND_LEFT~ Batalkan panggilan")
@@ -8777,7 +9121,7 @@ local function createPolisi()
             return
         end
         -- selesai?
-        if alive == 0 then
+        if alive == 0 and pending == 0 and not (TM and TM.tr) then
             local arrested, dead = 0, 0
             for _, s in ipairs(C.sus) do
                 if s.st == "cuffed" then arrested = arrested + 1 end
@@ -8857,15 +9201,24 @@ local function createPolisi()
             end
         elseif C.phase == "scene" then
             ncall("REQUEST_COLLISION_AT_COORD", C.loc.x, C.loc.y, C.loc.z)
-            -- kasus kendaraan: tersangka berkeliaran, jadi blip harus mengikuti mobilnya
-            if C.call and C.call.kind == "vehicle" and t >= (C.blipFollowAt or 0) then
+            -- blip TKP tetap di peta sampai kasus selesai (finishCall) dan mengikuti tersangka
+            -- (mobil kalau masih di kendaraan, kalau tidak orangnya) yang belum selesai ditangani.
+            if C.call and t >= (C.blipFollowAt or 0) then
                 C.blipFollowAt = t + 500
                 local b = Polisi[C.blipKey]
-                for _, s in ipairs(C.sus) do
-                    if b and s.veh and exists(s.veh) and s.st == "active" then
-                        local vx, vy, vz = getCoords(s.veh)
-                        if vx then ncall("SET_BLIP_COORDS", b, vx, vy, vz) end
-                        break
+                if b then
+                    for _, s in ipairs(C.sus) do
+                        if s.st ~= "dead" and s.st ~= "fled" and s.st ~= "dispersed" and not s.processed then
+                            local e = (s.veh and s.st == "active" and not s.out and exists(s.veh)) and s.veh or s.ped
+                            if exists(e) then
+                                local vx, vy, vz = getCoords(e)
+                                if vx then
+                                    ncall("SET_BLIP_COORDS", b, vx, vy, vz)
+                                    ncall("SET_BLIP_ALPHA", b, 255)
+                                end
+                                break
+                            end
+                        end
                     end
                 end
             end
