@@ -7188,6 +7188,9 @@ local function createPolisi()
         TODONG REALISTIS: warga ambient mengangkat tangan saat dibidik (tetap ada).
         POLANTAS: tilang interaktif (sirine + D-pad KIRI menepikan, dekati kendaraan + X = panel tilang) dan
                   PANGGIL DEREK untuk kendaraan yang ditilang (lihat blok 'TILANG INTERAKTIF + DEREK').
+        POLANTAS PATROLI RAYA: radar kecepatan otomatis + titik patroli + tilang ngebut (blok 'PATROLI JALAN RAYA').
+        SWAT TAKTIS: PENYANDERAAN (negosiasi, bidik, bebaskan sandera) dan AKSI TERORIS (militan + jinakkan paket)
+                  (blok 'OPERASI TAKTIS').
         Ganti model NON-BLOCKING (REQUEST_MODEL -> HAS_MODEL_LOADED -> SET_PLAYER_MODEL), tanpa while/WAIT.
     --]]
     local N = HubNative -- proxy native hub: input dipalsukan saat menu hub terbuka
@@ -8572,6 +8575,7 @@ local function createPolisi()
         releaseModels()
         if Polisi.ext and Polisi.ext.reset then pcall(Polisi.ext.reset) end
         if Polisi.tl and Polisi.tl.reset then pcall(Polisi.tl.reset) end
+        if Polisi.op and Polisi.op.reset then pcall(Polisi.op.reset) end
     end
 
     ---------------- UPDATE TKP ----------------
@@ -9636,6 +9640,10 @@ local function createPolisi()
                 if vi.bike and not tg.bike then ok = false end
                 if ok then out[#out + 1] = vi end
             end
+            if not tg.parked and Polisi.op and Polisi.op.speedViol then
+                local sv = Polisi.op.speedViol(tg.veh)
+                if sv then table.insert(out, 1, sv) end
+            end
             return out
         end
 
@@ -9644,6 +9652,19 @@ local function createPolisi()
             local h = math.rad(headingOf(pveh))
             local fx, fy = -math.sin(h), math.cos(h)
             local best, bestD = nil, 1e9
+            local pv = Polisi.op and Polisi.op.pullPref and Polisi.op.pullPref()
+            if pv and pv ~= pveh and not T.pulled[pv] and ambientVeh(pv) then
+                local vx, vy = getCoords(pv)
+                if vx then
+                    local dx, dy = vx - px, vy - py
+                    local d = math.sqrt(dx * dx + dy * dy)
+                    local dot = (d > 0.1) and ((dx * fx + dy * fy) / d) or 0.0
+                    local drv = driverOf(pv)
+                    if drv and d >= 4.0 and d <= CFG.pullDist and dot >= CFG.pullCone then
+                        return { veh = pv, drv = drv, plate = plateOf(pv) }
+                    end
+                end
+            end
             for _, pr in ipairs({ { 14.0, 16.0 }, { 32.0, 20.0 } }) do
                 local v = ncall("GET_CLOSEST_VEHICLE", px + fx * pr[1], py + fy * pr[1], pz, pr[2], 0, 70)
                 if type(v) == "number" and v ~= 0 and v ~= pveh and not T.pulled[v] and ambientVeh(v) then
@@ -11217,6 +11238,909 @@ local function createPolisi()
     })
 
     ----------------------------------------------------------------
+    -- PATROLI JALAN RAYA (POLANTAS) + OPERASI TAKTIS (SWAT)   -> Polisi.op
+    ----------------------------------------------------------------
+    -- Dipasang sebagai closure terpisah (bukan local baru) karena batas 200 local createPolisi sudah mepet.
+    --
+    -- POLANTAS - PATROLI JALAN RAYA (di dalam kendaraan, tanpa panggilan aktif):
+    --   * RADAR KECEPATAN otomatis: kendaraan warga di depan (<= 70 m) diukur km/jam. Panel radar di kiri layar.
+    --     Lewat batas (80 km/j + toleransi 15) -> panel MERAH + notifikasi plat & kecepatan.
+    --   * Pelanggar radar otomatis jadi target D-pad KIRI (sirine nyala) milik sistem tilang -> menepi / kabur.
+    --   * Di panel tilang (jalan kaki, dekati kendaraan + X) muncul pelanggaran pertama "Ngebut NNN km/j";
+    --     denda mengikuti selisih kecepatan ($300 / $500 / $800). Komisi tetap dari sistem tilang.
+    --   * TARGET SHIFT: tiap 5 tilang ngebut -> bonus $1.500.
+    --   * RUTE PATROLI RAYA: blip biru titik patroli; lewati titik dengan kendaraan -> upah $150-400.
+    --
+    -- SWAT - OPERASI TAKTIS (ON DUTY SWAT, tanpa panggilan patroli aktif; tawaran berkala):
+    --   D-pad KANAN terima / D-pad KIRI tolak (saat menuju TKP: D-pad KIRI batalkan).
+    --   1) PENYANDERAAN (minimarket / SPBU / markas geng): penyandera menodong sandera.
+    --      - Dekati < 32 m atau tembakan pertama -> ALARM: batas waktu mulai (sandera jatuh kalau habis).
+    --      - Sebagian penyandera melawan, sebagian bertahan. Bidik penyandera yang bertahan > 2 detik -> menyerah.
+    --      - NEGOSIASI: X dari jarak 6-45 m (3x) -> +35 detik, 30% satu penyandera menyerah.
+    --      - Penyandera menyerah: dekati + X = borgol. Sandera: setelah area aman, dekati + X = bebaskan.
+    --      - Sukses = semua penyandera tumbang/diborgol dan sandera yang hidup dibebaskan.
+    --   2) AKSI TERORIS (plaza / jalan raya): 4-6 militan bersenjata berat + warga sipil.
+    --      - Dekati < 55 m atau tembakan pertama -> militan menyerang, warga berhamburan.
+    --      - Kadang ada PAKET MENCURIGAKAN (marker merah + timer): dekati + TAHAN X = jinakkan.
+    --        Timer habis -> meledak -> misi gagal.
+    --      - Sukses = semua militan tumbang/diborgol (+ bom dijinakkan).
+    --   Hadiah dasar + bonus per sandera/warga selamat, potongan per korban (lewat Polisi.tl.addMoney).
+    -- Non-blocking (tanpa while/WAIT), semua native lewat ncall/pcall, tanpa DELETE/REMOVE (pola hideEntity),
+    -- TANPA CREATE_OBJECT (bom = marker + blip).
+    Polisi.op = (function(H)
+        local ncall, notify, exists, hideEntity = H.ncall, H.notify, H.exists, H.hideEntity
+        local getCoords, dist3, now, truthy = H.getCoords, H.dist3, H.now, H.truthy
+        local drawHelpText, drawTextC, ctrlPressed, lockCtrls, hashOf = H.drawHelpText, H.drawTextC, H.ctrlPressed, H.lockCtrls, H.hashOf
+        local drawRect, distBetween, C, aimTarget = H.drawRect, H.distBetween, H.C, H.aimTarget
+
+        local OP = { lastErrAt = 0, hwyLive = false, swLive = false }
+
+        ---------------- UTIL ----------------
+        local function num(v, d) if type(v) == "number" and v == v then return v end return d end
+        local function pick(t) return t[math.random(#t)] end
+        local function rnd(r) return math.random(r[1], r[2]) end
+        local function money(n)
+            local s = tostring(math.floor(n))
+            local out = s:reverse():gsub("(%d%d%d)", "%1.")
+            out = out:reverse()
+            if out:sub(1, 1) == "." then out = out:sub(2) end
+            return out
+        end
+        local function pay(n)
+            if n > 0 and Polisi.tl and Polisi.tl.addMoney then Polisi.tl.addMoney(n) end
+        end
+        local function div()
+            local E = Polisi.ext
+            return E and E.div and E.div()
+        end
+        local function vehOf(e)
+            local v = ncall("GET_VEHICLE_PED_IS_IN", e, false)
+            if type(v) == "number" and v ~= 0 then return v end
+            return nil
+        end
+        local function plateOf(v)
+            local s = ncall("GET_VEHICLE_NUMBER_PLATE_TEXT", v)
+            if type(s) == "string" then
+                s = (s:gsub("^%s+", ""):gsub("%s+$", ""))
+                if s ~= "" then return s end
+            end
+            return "-"
+        end
+        local function fmtTime(ms)
+            local s = math.max(0, math.floor(ms / 1000))
+            return string.format("%d:%02d", math.floor(s / 60), s % 60)
+        end
+        local function isDead(p)
+            return (not exists(p)) or truthy(ncall("IS_PED_DEAD_OR_DYING", p, true))
+        end
+        local function menuBusy()
+            if Polisi.pot and Polisi.pot.menu then return true end
+            if Polisi.tl and Polisi.tl.busy and Polisi.tl.busy() then return true end
+            return false
+        end
+        -- blip titik (dipakai ulang, tanpa REMOVE_BLIP)
+        local function setBlip(key, x, y, z, colour, name, route)
+            local old = Polisi[key]
+            if old and not truthy(ncall("DOES_BLIP_EXIST", old)) then Polisi[key] = nil end
+            local b = Polisi[key]
+            if not b then
+                b = ncall("ADD_BLIP_FOR_COORD", x, y, z)
+                if type(b) ~= "number" or b == 0 then return end
+                ncall("SET_BLIP_SPRITE", b, 161)
+                ncall("SET_BLIP_SCALE", b, 1.0)
+                ncall("SET_BLIP_AS_SHORT_RANGE", b, false)
+                Polisi[key] = b
+            end
+            ncall("SET_BLIP_COORDS", b, x, y, z)
+            ncall("SET_BLIP_COLOUR", b, colour)
+            ncall("SET_BLIP_ALPHA", b, 255)
+            ncall("BEGIN_TEXT_COMMAND_SET_BLIP_NAME", "STRING")
+            ncall("ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME", name)
+            ncall("END_TEXT_COMMAND_SET_BLIP_NAME", b)
+            ncall("SET_BLIP_ROUTE", b, route and true or false)
+            if route then ncall("SET_BLIP_ROUTE_COLOUR", b, colour) end
+        end
+        local function hideBlip(key)
+            local b = Polisi[key]
+            if b then
+                ncall("SET_BLIP_ROUTE", b, false)
+                ncall("SET_BLIP_ALPHA", b, 0)
+            end
+        end
+
+        -- ============================================================
+        -- PATROLI JALAN RAYA (POLANTAS)
+        -- ============================================================
+        local HW = {
+            limit = 80, tol = 15, range = 70.0, scanMs = 200, nextScan = 0,
+            lock = nil, flagged = {}, pruneAt = 0,
+            stats = { flag = 0, tickets = 0, route = 0 },
+            goal = 5, bonus = 1500,
+            route = nil, routeLast = 0,
+        }
+        local BAD_CLASS = { [14] = true, [15] = true, [16] = true, [18] = true, [21] = true }
+
+        local function fineFor(kmh)
+            local over = kmh - HW.limit
+            if over < 30 then return 300 elseif over < 60 then return 500 end
+            return 800
+        end
+        -- dipakai sistem tilang (Polisi.tl) -> pelanggaran tambahan di panel
+        function OP.speedViol(v)
+            local f = HW.flagged[v]
+            if not f then return nil end
+            return { name = "Ngebut " .. f.kmh .. " km/j", fine = fineFor(f.kmh), speed = true }
+        end
+        -- kendaraan yang diprioritaskan untuk D-pad KIRI (menepikan)
+        function OP.pullPref()
+            local L = HW.lock
+            if L and L.over and exists(L.veh) then return L.veh end
+            return nil
+        end
+
+        local function ambient(v, pveh)
+            if type(v) ~= "number" or v == 0 or v == pveh or not exists(v) then return false end
+            if not truthy(ncall("IS_ENTITY_A_VEHICLE", v)) then return false end
+            if BAD_CLASS[num(ncall("GET_VEHICLE_CLASS", v), 0)] then return false end
+            local E = Polisi.ext
+            if E and E.veh == v then return false end
+            for _, s in ipairs(C.sus or {}) do if s.veh == v then return false end end
+            for _, e in ipairs(C.ents or {}) do if e == v then return false end end
+            local pt = ncall("GET_ENTITY_POPULATION_TYPE", v)
+            if type(pt) == "number" and (pt < 1 or pt > 5) then return false end
+            local d = ncall("GET_PED_IN_VEHICLE_SEAT", v, -1)
+            if type(d) ~= "number" or d == 0 then return false end
+            if truthy(ncall("IS_PED_A_PLAYER", d)) or truthy(ncall("IS_PED_DEAD_OR_DYING", d, true)) then return false end
+            return true
+        end
+
+        local function radarScan(pveh, px, py, pz, t)
+            if t < HW.nextScan then return end
+            HW.nextScan = t + HW.scanMs
+            local h = math.rad(num(ncall("GET_ENTITY_HEADING", pveh), 0.0))
+            local fx, fy = -math.sin(h), math.cos(h)
+            local best
+            for _, pr in ipairs({ { 16.0, 20.0 }, { 40.0, 26.0 }, { 62.0, 24.0 } }) do
+                local v = ncall("GET_CLOSEST_VEHICLE", px + fx * pr[1], py + fy * pr[1], pz, pr[2], 0, 70)
+                if ambient(v, pveh) then
+                    local vx, vy = getCoords(v)
+                    if vx then
+                        local dx, dy = vx - px, vy - py
+                        local d = math.sqrt(dx * dx + dy * dy)
+                        local dot = (d > 0.1) and ((dx * fx + dy * fy) / d) or 0.0
+                        if d >= 4.0 and d <= HW.range and dot >= 0.8 then
+                            local kmh = math.floor(num(ncall("GET_ENTITY_SPEED", v), 0.0) * 3.6 + 0.5)
+                            if not best or kmh > best.kmh then best = { veh = v, kmh = kmh, d = d } end
+                        end
+                    end
+                end
+            end
+            if not best then HW.lock = nil; return end
+            best.plate = plateOf(best.veh)
+            best.over = best.kmh > (HW.limit + HW.tol)
+            HW.lock = best
+            if best.over and not HW.flagged[best.veh] then
+                HW.flagged[best.veh] = { kmh = best.kmh, plate = best.plate, at = t }
+                HW.stats.flag = HW.stats.flag + 1
+                notify("~r~[Radar] " .. best.plate .. " " .. best.kmh .. " km/j (batas " .. HW.limit .. "). Sirine + D-pad KIRI = menepikan.")
+                ncall("PLAY_SOUND_FRONTEND", -1, "TIMER_STOP", "HUD_MINI_GAME_SOUNDSET", true)
+            elseif best.over then
+                local f = HW.flagged[best.veh]
+                if best.kmh > f.kmh then f.kmh = best.kmh end   -- catat kecepatan tertinggi
+            end
+        end
+
+        local function radarHud(pveh)
+            local L = HW.lock
+            local red = L and L.over
+            drawRect(0.105, 0.415, 0.175, 0.105, red and 120 or 0, 0, 0, 150)
+            drawTextC("RADAR POLANTAS", 0.105, 0.365, 0.30, 255, 255, 255, 230)
+            if L and exists(L.veh) then
+                drawTextC(L.plate .. "   " .. L.kmh .. " km/j", 0.105, 0.385, 0.36,
+                    red and 255 or 120, red and 70 or 255, red and 70 or 120, 240)
+                drawTextC(red and "PELANGGAR - sirine + D-pad KIRI" or ("Batas " .. HW.limit .. " km/j"),
+                    0.105, 0.408, 0.28, 255, 255, 255, 220)
+            else
+                drawTextC("Siaga  -  batas " .. HW.limit .. " km/j", 0.105, 0.388, 0.30, 200, 200, 200, 220)
+            end
+            drawTextC("Pelanggar " .. HW.stats.flag .. "   Tilang " .. HW.stats.tickets
+                .. "   Target " .. (HW.stats.tickets % HW.goal) .. "/" .. HW.goal, 0.105, 0.430, 0.26, 255, 220, 80, 220)
+            local r = HW.route
+            if r then
+                local px, py, pz = getCoords(ncall("PLAYER_PED_ID"))
+                if px then
+                    drawTextC("Titik patroli: " .. r.name .. "  " .. math.floor(dist3(px, py, pz, r.x, r.y, r.z)) .. " m",
+                        0.105, 0.450, 0.26, 120, 200, 255, 220)
+                end
+            end
+        end
+
+        local function routeTick(px, py, pz, pveh)
+            if not HW.route then
+                local list = H.LOC_ROAD
+                if not list or #list == 0 then return end
+                local k = math.random(#list)
+                if #list > 1 and k == HW.routeLast then k = k % #list + 1 end
+                HW.routeLast = k
+                HW.route = list[k]
+            end
+            local r = HW.route
+            setBlip("opBlipHwy", r.x, r.y, r.z, 3, "Titik Patroli Raya: " .. r.name, false)
+            if pveh and dist3(px, py, pz, r.x, r.y, r.z) < 30.0 then
+                local amt = math.random(15, 40) * 10
+                pay(amt)
+                HW.stats.route = HW.stats.route + 1
+                notify("~g~[Patroli Raya] Titik " .. r.name .. " terlewati  +$" .. amt .. ". Lanjut ke titik berikutnya.")
+                HW.route = nil
+            end
+        end
+
+        local function hwReset()
+            HW.lock, HW.route, HW.flagged = nil, nil, {}
+            hideBlip("opBlipHwy")
+        end
+
+        local function hwTick(me, px, py, pz, t)
+            if t >= HW.pruneAt then
+                HW.pruneAt = t + 5000
+                for v, f in pairs(HW.flagged) do
+                    if not exists(v) or t - f.at > 600000 then HW.flagged[v] = nil end
+                end
+            end
+            local ph = C.phase
+            if ph ~= "idle" and ph ~= "wrap" then   -- panggilan aktif: radar & rute istirahat
+                HW.lock = nil
+                hideBlip("opBlipHwy")
+                return
+            end
+            local pveh = vehOf(me)
+            routeTick(px, py, pz, pveh)
+            if not pveh or menuBusy() then HW.lock = nil; return end
+            radarScan(pveh, px, py, pz, t)
+            radarHud(pveh)
+        end
+
+        -- hitung tilang ngebut (bonus target shift)
+        local T = Polisi.tl
+        if T and T.issue and not T._opWrapped then
+            T._opWrapped = true
+            local oldIssue = T.issue
+            T.issue = function(tg, viol, act)
+                local r = oldIssue(tg, viol, act)
+                if viol and viol.speed and act ~= 3 then
+                    HW.stats.tickets = HW.stats.tickets + 1
+                    if HW.stats.tickets % HW.goal == 0 then
+                        pay(HW.bonus)
+                        notify("~g~[Patroli Raya] Target shift tercapai (" .. HW.goal .. " tilang ngebut)  bonus +$" .. money(HW.bonus))
+                    end
+                end
+                return r
+            end
+        end
+
+        -- ============================================================
+        -- OPERASI TAKTIS (SWAT)
+        -- ============================================================
+        local SW = {
+            phase = "idle",   -- idle | offer | enroute | loading | scene | wrap
+            nextAt = 0, offerAt = 0, loadAt = 0, wrapAt = 0, lastTickAt = 0, lingerAt = 0,
+            def = nil, loc = nil, need = nil, lastId = nil,
+            ents = {}, linger = {}, hashes = {},
+            gun = {}, hos = {}, civ = {}, bomb = nil,
+            alertAt = nil, deadlineAt = 0, neg = 3,
+            stats = { done = 0, failed = 0, saved = 0, lost = 0 },
+        }
+        local M_GUN   = { "g_m_y_mexgoon_01", "g_m_y_salvagoon_01", "g_m_y_korean_01", "g_m_y_strpunk_01" }
+        local M_TERR  = { "g_m_m_chigoon_01", "g_m_m_chigoon_02", "g_m_y_mexgoon_02", "g_m_y_mexgoon_03" }
+        local M_CIV   = { "a_m_y_hipster_01", "a_f_y_hipster_01", "a_m_y_skater_01", "a_f_y_tourist_01", "a_m_y_business_01" }
+        local DEFS = {
+            { id = "sandera_toko", kind = "hostage", title = "Penyanderaan Minimarket", locs = H.LOC_SHOP,
+              ng = { 2, 3 }, nh = { 2, 3 }, deadline = 150000, pay = { 7000, 12000 },
+              weapons = { "WEAPON_PISTOL", "WEAPON_MICROSMG" }, models = M_GUN },
+            { id = "sandera_spbu", kind = "hostage", title = "Penyanderaan SPBU", locs = H.LOC_GAS,
+              ng = { 2, 3 }, nh = { 2, 2 }, deadline = 140000, pay = { 6000, 11000 },
+              weapons = { "WEAPON_PISTOL", "WEAPON_PUMPSHOTGUN" }, models = M_GUN },
+            { id = "sandera_geng", kind = "hostage", title = "Penyanderaan Markas Geng", locs = H.LOC_GANG,
+              ng = { 3, 4 }, nh = { 2, 3 }, deadline = 170000, pay = { 9000, 15000 },
+              weapons = { "WEAPON_MICROSMG", "WEAPON_PISTOL", "WEAPON_PUMPSHOTGUN" }, models = M_GUN },
+            { id = "teror_plaza", kind = "terror", title = "Aksi Teroris di Plaza", locs = H.LOC_STREET,
+              nm = { 4, 6 }, ncv = { 5, 7 }, bomb = true, bombMs = 210000, pay = { 12000, 20000 },
+              weapons = { "WEAPON_CARBINERIFLE", "WEAPON_MICROSMG", "WEAPON_PUMPSHOTGUN" }, models = M_TERR },
+            { id = "teror_jalan", kind = "terror", title = "Serangan Teroris di Jalan Raya", locs = H.LOC_ROAD,
+              nm = { 4, 5 }, ncv = { 3, 5 }, bomb = false, pay = { 10000, 17000 },
+              weapons = { "WEAPON_CARBINERIFLE", "WEAPON_MICROSMG" }, models = M_TERR },
+        }
+
+        local function swBlipsOff()
+            hideBlip("opBlipSwat")
+            hideBlip("opBlipBomb")
+        end
+        local function swHideAll()
+            for _, e in ipairs(SW.ents) do hideEntity(e) end
+            for _, L in ipairs(SW.linger) do hideEntity(L.e) end
+            SW.ents, SW.linger = {}, {}
+            for h in pairs(SW.hashes) do ncall("SET_MODEL_AS_NO_LONGER_NEEDED", h) end
+            SW.hashes = {}
+            SW.gun, SW.hos, SW.civ, SW.bomb = {}, {}, {}, nil
+            SW.alertAt, SW.need = nil, nil
+            swBlipsOff()
+        end
+        local function swReset()
+            swHideAll()
+            SW.phase, SW.def, SW.loc = "idle", nil, nil
+            SW.nextAt = 0
+        end
+
+        local function newPed(model, x, y, z, h, weapon, armour)
+            local hash = hashOf(model)
+            if not hash then return nil end
+            local p = ncall("CREATE_PED", 5, hash, x, y, z + 1.0, h or 0.0, false, false)
+            if type(p) ~= "number" or p == 0 then return nil end
+            ncall("SET_ENTITY_AS_MISSION_ENTITY", p, true, true)
+            SW.ents[#SW.ents + 1] = p
+            ncall("SET_PED_FLEE_ATTRIBUTES", p, 0, false)
+            if weapon then
+                local wh = hashOf(weapon)
+                if wh then
+                    ncall("GIVE_WEAPON_TO_PED", p, wh, 250, false, true)
+                    ncall("SET_CURRENT_PED_WEAPON", p, wh, true)
+                end
+            end
+            if armour then ncall("SET_PED_ARMOUR", p, armour) end
+            return p
+        end
+
+        ---------------- AKSI PED ----------------
+        local function gunFight(g, me)
+            if not exists(g.ped) then return end
+            g.st = "fight"
+            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", g.ped, false)
+            ncall("CLEAR_PED_TASKS_IMMEDIATELY", g.ped)
+            ncall("SET_PED_COMBAT_ATTRIBUTES", g.ped, 46, true)
+            ncall("SET_PED_COMBAT_ATTRIBUTES", g.ped, 5, true)
+            ncall("SET_PED_COMBAT_ABILITY", g.ped, SW.def and SW.def.kind == "terror" and 2 or 1)
+            ncall("TASK_COMBAT_PED", g.ped, me, 0, 16)
+        end
+        local function gunSurrender(g, me)
+            if not exists(g.ped) then return end
+            g.st = "surrender"
+            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", g.ped, true)
+            ncall("CLEAR_PED_TASKS_IMMEDIATELY", g.ped)
+            ncall("TASK_HANDS_UP", g.ped, -1, me, -1, false)
+            ncall("PLAY_PED_AMBIENT_SPEECH_NATIVE", g.ped, "GENERIC_FRIGHTENED_HIGH", "SPEECH_PARAMS_FORCE_SHOUTED")
+            notify("~y~[SWAT] Seorang pelaku menyerah. Dekati + X untuk memborgol.")
+        end
+        local function gunCuff(g, me)
+            if not exists(g.ped) then return end
+            g.st = "cuffed"
+            ncall("CLEAR_PED_TASKS_IMMEDIATELY", g.ped)
+            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", g.ped, true)
+            ncall("SET_ENABLE_HANDCUFFS", g.ped, true)
+            ncall("TASK_COWER", g.ped, -1)
+            notify("~g~[SWAT] Pelaku diborgol.")
+        end
+        local function freeHostage(hs, me)
+            if not exists(hs.ped) then return end
+            hs.st = "free"
+            ncall("CLEAR_PED_TASKS_IMMEDIATELY", hs.ped)
+            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", hs.ped, false)
+            ncall("PLAY_PED_AMBIENT_SPEECH_NATIVE", hs.ped, "GENERIC_THANKS", "SPEECH_PARAMS_FORCE_SHOUTED")
+            ncall("TASK_SMART_FLEE_PED", hs.ped, me, 300.0, -1, false, false)
+            ncall("SET_PED_KEEP_TASK", hs.ped, true)
+            SW.stats.saved = SW.stats.saved + 1
+            notify("~g~[SWAT] Sandera dibebaskan.")
+        end
+        local function hostageSafe(hs)
+            for _, g in ipairs(SW.gun) do
+                if (g.st == "hold" or g.st == "fight") and exists(g.ped) and distBetween(g.ped, hs.ped) < 7.0 then
+                    return false
+                end
+            end
+            return true
+        end
+
+        ---------------- SELESAI ----------------
+        local function swFinish(success, text, amt)
+            local t = now()
+            for _, e in ipairs(SW.ents) do SW.linger[#SW.linger + 1] = { e = e, at = t } end
+            SW.ents = {}
+            for h in pairs(SW.hashes) do ncall("SET_MODEL_AS_NO_LONGER_NEEDED", h) end
+            SW.hashes = {}
+            SW.gun, SW.hos, SW.civ, SW.bomb, SW.alertAt, SW.need = {}, {}, {}, nil, nil, nil
+            swBlipsOff()
+            notify(text)
+            if success then
+                SW.stats.done = SW.stats.done + 1
+                if amt and amt > 0 then
+                    pay(amt)
+                    notify("~g~[SWAT] Hadiah operasi +$" .. money(amt))
+                end
+            else
+                SW.stats.failed = SW.stats.failed + 1
+            end
+            SW.def, SW.loc = nil, nil
+            SW.phase, SW.wrapAt = "wrap", t + 4000
+        end
+
+        local function swAlert(me, t)
+            local def = SW.def
+            SW.alertAt = t
+            if def.kind == "hostage" then
+                SW.deadlineAt = t + def.deadline
+                for _, g in ipairs(SW.gun) do
+                    if g.st == "hold" and (g.diehard or math.random() < 0.5) then gunFight(g, me) end
+                end
+                notify("~r~[SWAT] Penyandera sadar kehadiranmu! Batas waktu dimulai. X = negosiasi (jarak 6-45 m).")
+            else
+                for _, g in ipairs(SW.gun) do
+                    if g.st == "hold" then gunFight(g, me) end
+                end
+                for _, c in ipairs(SW.civ) do
+                    if exists(c.ped) and c.st == "alive" then
+                        ncall("CLEAR_PED_TASKS_IMMEDIATELY", c.ped)
+                        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", c.ped, true)
+                        if math.random() < 0.6 then
+                            ncall("TASK_SMART_FLEE_PED", c.ped, me, 300.0, -1, false, false)
+                            ncall("SET_PED_KEEP_TASK", c.ped, true)
+                        else
+                            ncall("TASK_COWER", c.ped, -1)
+                        end
+                    end
+                end
+                if SW.bomb then SW.bomb.endAt = t + def.bombMs end
+                notify("~r~[SWAT] Militan menyerang! Warga berhamburan."
+                    .. (SW.bomb and " Ada paket mencurigakan - cari marker merah!" or ""))
+            end
+        end
+
+        ---------------- SPAWN ----------------
+        local function spawnScene(me)
+            local def, loc, need = SW.def, SW.loc, SW.need
+            local x, y, z, h = loc.x, loc.y, loc.z, loc.h or 0.0
+            local nh = #need.civ
+            local function addGun(model, gx, gy, aimTo)
+                local p = newPed(model, gx, gy, z, h, pick(def.weapons), def.kind == "terror" and 60 or 25)
+                if not p then return nil end
+                local g = { ped = p, st = "hold", hp0 = num(ncall("GET_ENTITY_HEALTH", p), 200),
+                            diehard = math.random() < 0.35, aimAt = 0 }
+                ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", p, true)
+                if aimTo and exists(aimTo) then
+                    ncall("TASK_AIM_GUN_AT_ENTITY", p, aimTo, -1, false)
+                else
+                    ncall("TASK_STAND_STILL", p, -1)
+                end
+                SW.gun[#SW.gun + 1] = g
+                return g
+            end
+            if def.kind == "hostage" then
+                for i, m in ipairs(need.civ) do
+                    local ang = (i - 1) * (2 * math.pi / nh)
+                    local p = newPed(m, x + math.cos(ang) * 1.3, y + math.sin(ang) * 1.3, z, h)
+                    if p then
+                        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", p, true)
+                        ncall("TASK_COWER", p, -1)
+                        SW.hos[#SW.hos + 1] = { ped = p, st = "held" }
+                    end
+                end
+                if #SW.hos == 0 then return false end
+                for i, m in ipairs(need.gun) do
+                    local hs = SW.hos[((i - 1) % #SW.hos) + 1]
+                    local ang = (i - 1) * (2 * math.pi / #need.gun) + 0.6
+                    addGun(m, x + math.cos(ang) * 3.4, y + math.sin(ang) * 3.4, hs.ped)
+                end
+            else
+                for i, m in ipairs(need.gun) do
+                    local ang = (i - 1) * (2 * math.pi / #need.gun)
+                    local r = 6.0 + math.random() * 8.0
+                    addGun(m, x + math.cos(ang) * r, y + math.sin(ang) * r, nil)
+                end
+                for _, m in ipairs(need.civ) do
+                    local ang = math.random() * 2 * math.pi
+                    local r = 3.0 + math.random() * 8.0
+                    local p = newPed(m, x + math.cos(ang) * r, y + math.sin(ang) * r, z, h)
+                    if p then
+                        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", p, true)
+                        ncall("TASK_COWER", p, -1)
+                        SW.civ[#SW.civ + 1] = { ped = p, st = "alive" }
+                    end
+                end
+                if def.bomb then
+                    local bx, by = x + math.cos(1.0) * 4.0, y + math.sin(1.0) * 4.0
+                    SW.bomb = { x = bx, y = by, z = z, st = "armed", prog = 0, endAt = nil }
+                    setBlip("opBlipBomb", bx, by, z, 1, "Paket Mencurigakan", false)
+                end
+            end
+            return #SW.gun > 0
+        end
+
+        local function startLoading()
+            local def = SW.def
+            local need = { gun = {}, civ = {} }
+            if def.kind == "hostage" then
+                for i = 1, rnd(def.ng) do need.gun[i] = pick(def.models) end
+                for i = 1, rnd(def.nh) do need.civ[i] = pick(M_CIV) end
+            else
+                for i = 1, rnd(def.nm) do need.gun[i] = pick(def.models) end
+                for i = 1, rnd(def.ncv) do need.civ[i] = pick(M_CIV) end
+            end
+            SW.need = need
+            for _, n in ipairs(need.gun) do local h = hashOf(n); if h then SW.hashes[h] = true end end
+            for _, n in ipairs(need.civ) do local h = hashOf(n); if h then SW.hashes[h] = true end end
+            for h in pairs(SW.hashes) do ncall("REQUEST_MODEL", h) end
+            SW.loadAt = now()
+            SW.phase = "loading"
+        end
+        local function modelsReady()
+            for h in pairs(SW.hashes) do
+                if not truthy(ncall("HAS_MODEL_LOADED", h)) then return false end
+            end
+            return true
+        end
+
+        ---------------- TAWARAN ----------------
+        local function swOffer(t)
+            local pool, tot = {}, 0
+            for _, d in ipairs(DEFS) do
+                if d.id ~= SW.lastId and d.locs and #d.locs > 0 then pool[#pool + 1] = d end
+            end
+            if #pool == 0 then return end
+            local def = pick(pool)
+            SW.lastId = def.id
+            SW.def, SW.loc = def, pick(def.locs)
+            SW.offerAt = t + 20000
+            SW.phase = "offer"
+            notify("~r~[DISPATCH SWAT] Kode 3 - " .. def.title .. " di " .. SW.loc.name .. ". D-pad KANAN terima / KIRI tolak.")
+        end
+
+        ---------------- HUD ----------------
+        local function swHud(t)
+            local def = SW.def
+            if not def then return end
+            local g, hs, cv = 0, 0, 0
+            for _, e in ipairs(SW.gun) do if e.st ~= "dead" and e.st ~= "cuffed" then g = g + 1 end end
+            for _, e in ipairs(SW.hos) do if e.st == "held" then hs = hs + 1 end end
+            for _, e in ipairs(SW.civ) do if e.st == "alive" then cv = cv + 1 end end
+            local line
+            if def.kind == "hostage" then
+                line = "KODE 3  " .. def.title .. "   Penyandera " .. g .. "   Sandera ditahan " .. hs
+                if SW.alertAt then line = line .. "   Batas waktu " .. fmtTime(SW.deadlineAt - t) end
+            else
+                line = "KODE 3  " .. def.title .. "   Militan " .. g .. "   Warga " .. cv .. "/" .. #SW.civ
+                local B = SW.bomb
+                if B and B.st == "armed" then
+                    line = line .. (B.endAt and ("   BOM " .. fmtTime(B.endAt - t)) or "   BOM aktif")
+                end
+            end
+            drawTextC(line, 0.5, 0.060, 0.30, 255, 90, 90, 235)
+        end
+
+        ---------------- TICK TKP ----------------
+        local function swScene(me, px, py, pz, t)
+            local def, loc = SW.def, SW.loc
+            ncall("REQUEST_COLLISION_AT_COORD", loc.x, loc.y, loc.z)
+            local dt = math.min(300, math.max(0, t - (SW.lastTickAt or t)))
+            SW.lastTickAt = t
+            if truthy(ncall("IS_ENTITY_DEAD", me, false)) then swReset(); return end
+            local dC = dist3(px, py, pz, loc.x, loc.y, loc.z)
+            if dC > 450.0 then
+                swFinish(false, "~y~[SWAT] Kamu meninggalkan TKP. Operasi dibatalkan.", 0)
+                return
+            end
+
+            -- status pelaku / korban
+            local gunLeft, gunHold, hurt = 0, 0, false
+            for _, g in ipairs(SW.gun) do
+                if g.st ~= "dead" and g.st ~= "cuffed" then
+                    if isDead(g.ped) then
+                        g.st = "dead"
+                        hurt = true
+                    else
+                        gunLeft = gunLeft + 1
+                        if g.st == "hold" then gunHold = gunHold + 1 end
+                        if num(ncall("GET_ENTITY_HEALTH", g.ped), g.hp0) < g.hp0 - 5 then hurt = true end
+                    end
+                end
+            end
+            local hostHeld, hostLost = 0, 0
+            for _, hs in ipairs(SW.hos) do
+                if hs.st == "held" and isDead(hs.ped) then
+                    hs.st = "dead"
+                    SW.stats.lost = SW.stats.lost + 1
+                    notify("~r~[SWAT] Sandera tewas.")
+                end
+                if hs.st == "held" then hostHeld = hostHeld + 1 elseif hs.st == "dead" then hostLost = hostLost + 1 end
+            end
+            local civAlive, civLost = 0, 0
+            for _, c in ipairs(SW.civ) do
+                if c.st == "alive" and isDead(c.ped) then
+                    c.st = "dead"
+                    SW.stats.lost = SW.stats.lost + 1
+                end
+                if c.st == "alive" then civAlive = civAlive + 1 else civLost = civLost + 1 end
+            end
+
+            -- alarm
+            if not SW.alertAt then
+                local trig = (def.kind == "hostage") and 32.0 or 55.0
+                if dC < trig or hurt then swAlert(me, t) end
+            end
+            swHud(t)
+
+            -- bidik penyandera yang bertahan -> menyerah
+            if def.kind == "hostage" then
+                local aimed = aimTarget and aimTarget(me) or nil
+                for _, g in ipairs(SW.gun) do
+                    if g.st == "hold" and aimed and aimed == g.ped and SW.alertAt and distBetween(me, g.ped) < 28.0 then
+                        if g.aimAt == 0 then g.aimAt = t end
+                        if t - g.aimAt >= 2200 then
+                            if g.diehard then gunFight(g, me) else gunSurrender(g, me) end
+                        end
+                    else
+                        g.aimAt = 0
+                    end
+                end
+                -- batas waktu habis -> sandera jatuh
+                if SW.alertAt and gunHold > 0 and t >= SW.deadlineAt then
+                    for _, hs in ipairs(SW.hos) do
+                        if hs.st == "held" and not isDead(hs.ped) then
+                            ncall("SET_ENTITY_HEALTH", hs.ped, 0)
+                            break
+                        end
+                    end
+                    SW.deadlineAt = t + 45000
+                    notify("~r~[SWAT] Batas waktu habis! Penyandera menembak sandera.")
+                end
+            else
+                -- militan terluka parah -> sebagian menyerah
+                for _, g in ipairs(SW.gun) do
+                    if g.st == "fight" and not g.diehard and exists(g.ped)
+                        and num(ncall("GET_ENTITY_HEALTH", g.ped), g.hp0) < g.hp0 * 0.45 and math.random() < 0.02 then
+                        gunSurrender(g, me)
+                    end
+                end
+                -- bom
+                local B = SW.bomb
+                if B and B.st == "armed" and B.endAt and t >= B.endAt then
+                    B.st = "boom"
+                    ncall("ADD_EXPLOSION", B.x, B.y, B.z, 2, 0.6, true, false, 1.0, false)
+                    swFinish(false, "~r~[SWAT] BOM MELEDAK! Operasi gagal.", 0)
+                    return
+                end
+            end
+
+            -- interaksi (borgol / bebaskan / jinakkan)
+            local ik, io, id = nil, nil, 2.7
+            for _, g in ipairs(SW.gun) do
+                if g.st == "surrender" and exists(g.ped) then
+                    local d = distBetween(me, g.ped)
+                    if d < id then ik, io, id = "cuff", g, d end
+                end
+            end
+            for _, hs in ipairs(SW.hos) do
+                if hs.st == "held" and exists(hs.ped) then
+                    local d = distBetween(me, hs.ped)
+                    if d < id and hostageSafe(hs) then ik, io, id = "free", hs, d end
+                end
+            end
+            local B = SW.bomb
+            if B and B.st == "armed" then
+                ncall("DRAW_MARKER", 1, B.x, B.y, B.z - 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                    1.4, 1.4, 1.0, 255, 40, 40, 150, false, false, 2, false, nil, nil, false)
+                local d = dist3(px, py, pz, B.x, B.y, B.z)
+                if d < id then ik, io, id = "defuse", B, d end
+                if ik ~= "defuse" then B.prog = math.max(0, (B.prog or 0) - dt * 2) end
+            end
+            if ik then
+                lockCtrls({ 201 })
+                if ik == "cuff" then
+                    drawHelpText("~INPUT_FRONTEND_ACCEPT~ Borgol pelaku")
+                    if ctrlPressed(201) then gunCuff(io, me) end
+                elseif ik == "free" then
+                    drawHelpText("~INPUT_FRONTEND_ACCEPT~ Bebaskan sandera")
+                    if ctrlPressed(201) then freeHostage(io, me) end
+                else
+                    drawHelpText("TAHAN ~INPUT_FRONTEND_ACCEPT~ untuk menjinakkan paket")
+                    if truthy(ncall("IS_DISABLED_CONTROL_PRESSED", 0, 201)) then
+                        io.prog = (io.prog or 0) + dt
+                    else
+                        io.prog = math.max(0, (io.prog or 0) - dt * 2)
+                    end
+                    local frac = math.min(1.0, io.prog / 4500.0)
+                    drawRect(0.5, 0.86, 0.204, 0.020, 0, 0, 0, 170)
+                    drawRect(0.5 - 0.1 + 0.1 * frac, 0.86, 0.2 * frac, 0.014, 255, 200, 40, 230)
+                    if io.prog >= 4500 then
+                        io.st = "defused"
+                        notify("~g~[SWAT] Paket berhasil dijinakkan.")
+                        hideBlip("opBlipBomb")
+                    end
+                end
+            elseif def.kind == "hostage" and SW.alertAt and SW.neg > 0 and gunHold > 0 then
+                local nd = 1e9
+                for _, g in ipairs(SW.gun) do
+                    if g.st == "hold" and exists(g.ped) then nd = math.min(nd, distBetween(me, g.ped)) end
+                end
+                if nd >= 6.0 and nd <= 45.0 then
+                    lockCtrls({ 201 })
+                    drawHelpText("~INPUT_FRONTEND_ACCEPT~ Negosiasi (sisa " .. SW.neg .. ")")
+                    if ctrlPressed(201) then
+                        SW.neg = SW.neg - 1
+                        SW.deadlineAt = SW.deadlineAt + 35000
+                        notify("~b~[SWAT] Negosiasi: waktu bertambah 35 detik.")
+                        if math.random() < 0.30 then
+                            for _, g in ipairs(SW.gun) do
+                                if g.st == "hold" and exists(g.ped) then gunSurrender(g, me); break end
+                            end
+                        end
+                    end
+                end
+            end
+
+            -- selesai?
+            local B2 = SW.bomb
+            local bombOk = (not B2) or B2.st == "defused"
+            if gunLeft == 0 and bombOk then
+                if def.kind == "hostage" then
+                    if hostHeld == 0 then
+                        local saved = #SW.hos - hostLost
+                        local amt = rnd(def.pay) + saved * 1500 - hostLost * 2500
+                        amt = math.max(math.floor(def.pay[1] * 0.3), amt)
+                        amt = math.floor(amt / 10) * 10
+                        swFinish(true, "~g~[SWAT] Kode 4 - sandera selamat " .. saved .. "/" .. #SW.hos .. ".", amt)
+                    end
+                else
+                    local amt = rnd(def.pay) + civAlive * 400 - civLost * 800
+                    amt = math.max(math.floor(def.pay[1] * 0.3), amt)
+                    amt = math.floor(amt / 10) * 10
+                    swFinish(true, "~g~[SWAT] Kode 4 - ancaman dilumpuhkan, warga selamat " .. civAlive .. "/" .. #SW.civ .. ".", amt)
+                end
+            end
+        end
+
+        local function swLinger(me, t)
+            if t < SW.lingerAt then return end
+            SW.lingerAt = t + 1500
+            for i = #SW.linger, 1, -1 do
+                local L = SW.linger[i]
+                if not exists(L.e) then
+                    table.remove(SW.linger, i)
+                elseif t - L.at > 20000 or distBetween(L.e, me) > 90.0 then
+                    hideEntity(L.e)
+                    table.remove(SW.linger, i)
+                end
+            end
+        end
+
+        local function swTick(me, px, py, pz, t)
+            swLinger(me, t)
+            local ph = SW.phase
+            -- cegah dispatch patroli biasa menyelip saat operasi berlangsung
+            if ph ~= "idle" and C.phase == "idle" and (C.nextAt or 0) ~= 0 and C.nextAt < t + 30000 then
+                C.nextAt = t + 30000
+            end
+            if ph == "idle" then
+                if SW.nextAt == 0 then SW.nextAt = t + 45000; return end
+                if t >= SW.nextAt and C.phase == "idle" and not menuBusy()
+                    and not (Polisi.ext and Polisi.ext.busy and Polisi.ext.busy()) then
+                    swOffer(t)
+                end
+            elseif ph == "offer" then
+                if C.phase ~= "idle" then
+                    SW.phase, SW.def, SW.loc = "idle", nil, nil
+                    SW.nextAt = t + 60000
+                    return
+                end
+                local left = math.max(0, math.floor((SW.offerAt - t) / 1000))
+                lockCtrls({ 174, 175 })
+                drawHelpText("~INPUT_FRONTEND_RIGHT~ Terima   ~INPUT_FRONTEND_LEFT~ Tolak   (" .. left .. "d)  "
+                    .. SW.def.title .. " - " .. SW.loc.name)
+                if ctrlPressed(175) then
+                    SW.phase = "enroute"
+                    SW.neg, SW.alertAt = 3, nil
+                    setBlip("opBlipSwat", SW.loc.x, SW.loc.y, SW.loc.z, 1, "TKP SWAT: " .. SW.def.title, true)
+                    notify("~g~[SWAT] Operasi diterima. Menuju TKP: " .. SW.loc.name)
+                elseif ctrlPressed(174) or t >= SW.offerAt then
+                    notify("~y~[SWAT] Operasi ditolak.")
+                    SW.phase, SW.def, SW.loc = "idle", nil, nil
+                    SW.nextAt = t + 90000
+                end
+            elseif ph == "enroute" then
+                lockCtrls({ 174 })
+                ncall("REQUEST_COLLISION_AT_COORD", SW.loc.x, SW.loc.y, SW.loc.z)
+                drawTextC("KODE 3  " .. SW.def.title .. "  -  " .. math.floor(dist3(px, py, pz, SW.loc.x, SW.loc.y, SW.loc.z)) .. " m",
+                    0.5, 0.060, 0.30, 255, 90, 90, 235)
+                if ctrlPressed(174) then
+                    notify("~y~[SWAT] Operasi dibatalkan.")
+                    swBlipsOff()
+                    SW.phase, SW.def, SW.loc = "idle", nil, nil
+                    SW.nextAt = t + 90000
+                    return
+                end
+                if dist3(px, py, pz, SW.loc.x, SW.loc.y, SW.loc.z) <= 130.0 then
+                    notify("~b~[SWAT] Memuat TKP...")
+                    startLoading()
+                end
+            elseif ph == "loading" then
+                ncall("REQUEST_COLLISION_AT_COORD", SW.loc.x, SW.loc.y, SW.loc.z)
+                if modelsReady() then
+                    if spawnScene(me) then
+                        SW.phase = "scene"
+                        SW.lastTickAt = t
+                        setBlip("opBlipSwat", SW.loc.x, SW.loc.y, SW.loc.z, 1, "TKP SWAT: " .. SW.def.title, false)
+                        notify("~r~[SWAT] Tiba di TKP. Hati-hati. ("
+                            .. (SW.def.kind == "hostage" and (#SW.gun .. " penyandera, " .. #SW.hos .. " sandera")
+                                or (#SW.gun .. " militan, " .. #SW.civ .. " warga")) .. ")")
+                    else
+                        swHideAll()
+                        SW.phase, SW.def, SW.loc = "idle", nil, nil
+                        SW.nextAt = t + 60000
+                        notify("~y~[SWAT] TKP kosong, operasi ditutup.")
+                    end
+                elseif t - SW.loadAt > 8000 then
+                    swHideAll()
+                    SW.phase, SW.def, SW.loc = "idle", nil, nil
+                    SW.nextAt = t + 60000
+                    notify("~y~[SWAT] Operasi dibatalkan (gagal memuat).")
+                end
+            elseif ph == "scene" then
+                swScene(me, px, py, pz, t)
+            elseif ph == "wrap" then
+                if t >= SW.wrapAt then
+                    SW.phase = "idle"
+                    SW.nextAt = t + math.random(150000, 260000)
+                end
+            end
+        end
+
+        ---------------- TICK + RESET ----------------
+        local function safe(tag, fn, ...)
+            local ok, err = pcall(fn, ...)
+            if not ok and now() - OP.lastErrAt > 3000 then
+                OP.lastErrAt = now()
+                notify("~r~[Operasi/" .. tag .. "] error: " .. tostring(err))
+            end
+        end
+        function OP.reset()
+            hwReset()
+            swReset()
+            OP.hwyLive, OP.swLive = false, false
+        end
+        function OP.tick(me)
+            local px, py, pz = getCoords(me)
+            if not px then return end
+            local t = now()
+            local dv = div()
+            if dv == "polantas" then
+                if not OP.hwyLive then
+                    OP.hwyLive = true
+                    notify("~b~[Polantas] Patroli raya aktif: radar otomatis, lewati titik patroli (blip biru), tilang pelanggar.")
+                end
+                safe("radar", hwTick, me, px, py, pz, t)
+            elseif OP.hwyLive then
+                OP.hwyLive = false
+                hwReset()
+            end
+            if dv == "swat" then
+                if not OP.swLive then
+                    OP.swLive = true
+                    notify("~b~[SWAT] Operasi taktis aktif: tawaran penyanderaan & aksi teroris masuk berkala.")
+                end
+                safe("swat", swTick, me, px, py, pz, t)
+            elseif OP.swLive then
+                OP.swLive = false
+                swReset()
+            end
+        end
+        return OP
+    end)({
+        ncall = ncall, notify = notify, exists = exists, hideEntity = hideEntity,
+        getCoords = getCoords, dist3 = dist3, now = now, truthy = truthy,
+        drawHelpText = drawHelpText, drawTextC = drawTextC,
+        ctrlPressed = ctrlPressed, lockCtrls = lockCtrls, hashOf = hashOf,
+        drawRect = drawRect, distBetween = distBetween, C = C, aimTarget = aimTarget,
+        LOC_SHOP = LOC_SHOP, LOC_GAS = LOC_GAS, LOC_GANG = LOC_GANG, LOC_STREET = LOC_STREET, LOC_ROAD = LOC_ROAD,
+    })
+
+    ----------------------------------------------------------------
     -- LOGIKA PER FRAME (tanpa while / WAIT)
     ----------------------------------------------------------------
     local function blockMenuKeys()
@@ -11252,6 +12176,13 @@ local function createPolisi()
                 if not okT and now() - (Polisi.tl.lastErrAt or 0) > 3000 then
                     Polisi.tl.lastErrAt = now()
                     notify("~r~[Tilang] error: " .. tostring(errT))
+                end
+            end
+            if Polisi.op and Polisi.op.tick then
+                local okO, errO = pcall(Polisi.op.tick, pedEntity)
+                if not okO and now() - (Polisi.op.lastErrAt or 0) > 3000 then
+                    Polisi.op.lastErrAt = now()
+                    notify("~r~[Operasi] error: " .. tostring(errO))
                 end
             end
             if Polisi.pot and Polisi.pot.tick then
