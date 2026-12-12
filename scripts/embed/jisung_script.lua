@@ -7278,6 +7278,9 @@ local function createPolisi()
         { name = "s_m_y_cop_01",     label = "Sabhara - Patroli",     div = "patroli"  },
         { name = "s_m_y_hwaycop_01", label = "Polantas - Jalan Raya", div = "polantas" },
         { name = "s_m_y_sheriff_01", label = "Sheriff - Pedesaan",    div = "sheriff"  },
+        { name = "s_f_y_cop_01",     label = "Sabhara Wanita",        div = "patroli"  },
+        { name = "s_m_y_swat_01",    label = "SWAT / NOOSE - Taktis", div = "swat", noRandom = true },
+        { name = "s_m_m_fibsec_01",  label = "FIB - Agen Federal",    div = "fib",  noRandom = true },
     }
     -- Perlengkapan ON DUTY
     local DUTY_WEAPONS = {
@@ -7405,6 +7408,8 @@ local function createPolisi()
     function Polisi.of.randomize(pedEntity)
         local of = Polisi.of
         if not of.enabled or not pedEntity then return end
+        local pm = POLICE_MODELS[state.appliedIndex or state.modelIndex]
+        if pm and pm.noRandom then return end   -- SWAT / FIB: seragam bawaan model
         -- pakaian: drawable + warna (texture) acak per bagian
         for _, part in ipairs(of.parts) do
             local n = of.num(ncall("GET_NUMBER_OF_PED_DRAWABLE_VARIATIONS", pedEntity, part.comp), 0)
@@ -8078,8 +8083,10 @@ local function createPolisi()
             local ctag = "KODE " .. tostring(C.call.code) .. "  " .. C.call.title .. "  -  " .. C.loc.name
             drawTextC(ctag, 0.5, 0.036, 0.32, 255, 90, 90, 230)
         end
+        if Polisi.pot and Polisi.pot.hud then pcall(Polisi.pot.hud) end
     end
     local function ctrlPressed(c)
+        if Polisi.pot and Polisi.pot.menu then return false end   -- menu radio/backup terbuka: tombol lain diabaikan
         return truthy(ncall("IS_DISABLED_CONTROL_JUST_PRESSED", 0, c))
     end
     -- Matikan aksi asli tombol yang dipakai (supaya tidak ikut: lompat/sprint saat X, roda karakter /
@@ -8224,7 +8231,9 @@ local function createPolisi()
         C.call, C.loc = def, loc
         C.phase = "offer"
         C.offerAt = now() + CFG.offerMs
-        notify("~r~[DISPATCH " .. string.upper(dv or "PATROLI") .. "] Kode " .. def.code .. " - " .. def.title .. " di " .. loc.name)
+        if Polisi.pot and Polisi.pot.onOffer then pcall(Polisi.pot.onOffer, def) end
+        local info = (Polisi.pot and Polisi.pot.offerInfo and Polisi.pot.offerInfo(def)) or ""
+        notify("~r~[DISPATCH " .. string.upper(dv or "PATROLI") .. "] Kode " .. def.code .. " - " .. def.title .. " di " .. loc.name .. info)
         beep()
     end
 
@@ -8233,11 +8242,21 @@ local function createPolisi()
         local def = C.call
         local need = { peds = {}, veh = nil }
         if def.kind == "holdup" then
-            need.peds = { pickModel(MODELS_BAD) }
-            if math.random() < 0.4 then need.peds[2] = pickModel(MODELS_BAD) end
+            local mlist = def.models or MODELS_BAD
+            if def.count then
+                for i = 1, def.count do need.peds[i] = pickModel(mlist) end
+            else
+                need.peds = { pickModel(mlist) }
+                if math.random() < 0.4 then need.peds[2] = pickModel(mlist) end
+            end
         elseif def.kind == "vehicle" then
-            need.peds = { pickModel(MODELS_BAD) }
-            need.veh = pickModel(MODELS_CAR)
+            need.vehs = {}
+            for i = 1, (def.nveh or 1) do
+                need.peds[i] = pickModel(MODELS_BAD)
+                need.vehs[i] = (def.vehModels and def.vehModels[i]) or (def.vehPool and pickModel(def.vehPool)) or pickModel(MODELS_CAR)
+            end
+            need.veh = need.vehs[1]
+            if def.pass then need.pass = pickModel(MODELS_BAD) end
         elseif def.kind == "shootout" then
             need.peds = { pickModel(MODELS_BAD), pickModel(MODELS_BAD), pickModel(MODELS_GANG2), pickModel(MODELS_GANG2) }
         elseif def.kind == "snatch" then
@@ -8251,6 +8270,8 @@ local function createPolisi()
         C.need = need
         for _, n in ipairs(need.peds) do wantModel(n) end
         if need.veh then wantModel(need.veh) end
+        for _, vn in ipairs(need.vehs or {}) do wantModel(vn) end
+        if need.pass then wantModel(need.pass) end
         for h in pairs(C.hashes) do ncall("REQUEST_MODEL", h) end
         ncall("REQUEST_ANIM_DICT", CFG.dict)
         C.loadAt = now()
@@ -8273,39 +8294,75 @@ local function createPolisi()
                 if p then
                     local s = addSuspect(p)
                     ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", p, true)
-                    ncall("TASK_STAND_STILL", p, -1)
+                    if def.scen then
+                        ncall("TASK_START_SCENARIO_IN_PLACE", p, def.scen, 0, true)
+                    else
+                        ncall("TASK_STAND_STILL", p, -1)
+                    end
+                    if def.armor then ncall("SET_PED_ARMOUR", p, def.armor) end
                     local r = math.random()
-                    s.fate = (r < 0.5) and "fight" or ((r < 0.8) and "flee" or "surrender")
+                    local fF, fL = (def.fFight or 0.5), (def.fFlee or 0.3)
+                    s.fate = (r < fF) and "fight" or ((r < fF + fL) and "flee" or "surrender")
                     s.trigger = 22.0 + math.random() * 8.0   -- bereaksi saat pemain sedekat ini
                 end
             end
         elseif def.kind == "vehicle" then
-            local vh = hashOf(need.veh)
-            local v = ncall("CREATE_VEHICLE", vh, x, y, z + 1.0, h, false, false, false)
-            if type(v) ~= "number" or v == 0 then return false end
-            ncall("SET_ENTITY_AS_MISSION_ENTITY", v, true, true)
-            track(v)
-            ncall("SET_VEHICLE_ON_GROUND_PROPERLY", v)
-            local d = ncall("CREATE_PED_INSIDE_VEHICLE", v, 26, hashOf(need.peds[1]), -1, false, false)
-            if type(d) ~= "number" or d == 0 then return false end
-            ncall("SET_ENTITY_AS_MISSION_ENTITY", d, true, true)
-            track(d)
-            ncall("SET_PED_FLEE_ATTRIBUTES", d, 0, false)
-            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", d, true)
-            local s = addSuspect(d, { veh = v, stopped = false, runAt = 0 })
-            s.diehard = false
-            if def.drunk then
-                ncall("SET_PED_IS_DRUNK", d, true)
-                ncall("SET_DRIVER_ABILITY", d, 0.1)
-                ncall("TASK_VEHICLE_DRIVE_WANDER", d, v, 17.0, 786603)
-            elseif def.reckless then
-                ncall("SET_DRIVER_ABILITY", d, 0.6)
-                ncall("TASK_VEHICLE_DRIVE_WANDER", d, v, 34.0, 786468)
-            else
-                ncall("TASK_VEHICLE_DRIVE_WANDER", d, v, 22.0, 786603)
+            local nv = (need.vehs and #need.vehs) or 1
+            for i = 1, nv do
+                local vname = (need.vehs and need.vehs[i]) or need.veh
+                local vh = hashOf(vname)
+                local vx, vy = offsetXY(x, y, h, 0.0, -(i - 1) * 9.0)
+                local v = vh and ncall("CREATE_VEHICLE", vh, vx, vy, z + 1.0, h, false, false, false)
+                if type(v) ~= "number" or v == 0 then
+                    if i == 1 then return false end
+                    break
+                end
+                ncall("SET_ENTITY_AS_MISSION_ENTITY", v, true, true)
+                track(v)
+                ncall("SET_VEHICLE_ON_GROUND_PROPERLY", v)
+                if Polisi.pot and Polisi.pot.paint then pcall(Polisi.pot.paint, v, def, i) end
+                local d = ncall("CREATE_PED_INSIDE_VEHICLE", v, 26, hashOf(need.peds[i]), -1, false, false)
+                if type(d) ~= "number" or d == 0 then
+                    if i == 1 then return false end
+                    break
+                end
+                ncall("SET_ENTITY_AS_MISSION_ENTITY", d, true, true)
+                track(d)
+                ncall("SET_PED_FLEE_ATTRIBUTES", d, 0, false)
+                ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", d, true)
+                local s = addSuspect(d, { veh = v, stopped = false, runAt = 0 })
+                s.diehard = false
+                if def.drunk then
+                    ncall("SET_PED_IS_DRUNK", d, true)
+                    ncall("SET_DRIVER_ABILITY", d, 0.1)
+                    ncall("TASK_VEHICLE_DRIVE_WANDER", d, v, 17.0, 786603)
+                elseif def.reckless then
+                    ncall("SET_DRIVER_ABILITY", d, 0.6)
+                    ncall("TASK_VEHICLE_DRIVE_WANDER", d, v, 34.0, 786468)
+                else
+                    ncall("TASK_VEHICLE_DRIVE_WANDER", d, v, 22.0, 786603)
+                end
+                ncall("SET_PED_KEEP_TASK", d, true)
+                s.willFlee = math.random() < (def.flee or 0.3)
+                if def.startFlee then
+                    -- langsung kabur dari awal (pengejaran agresif / penculikan / balapan)
+                    s.willFlee, s.fleeing, s.fate = true, true, "flee"
+                    ncall("SET_DRIVER_ABILITY", d, 1.0)
+                    ncall("TASK_VEHICLE_DRIVE_WANDER", d, v, def.fleeSpeed or 50.0, 1074528293)
+                    ncall("SET_PED_KEEP_TASK", d, true)
+                end
+                if i == 1 and need.pass then
+                    local pd = ncall("CREATE_PED_INSIDE_VEHICLE", v, 26, hashOf(need.pass), 0, false, false)
+                    if type(pd) == "number" and pd ~= 0 then
+                        ncall("SET_ENTITY_AS_MISSION_ENTITY", pd, true, true)
+                        track(pd)
+                        ncall("SET_PED_FLEE_ATTRIBUTES", pd, 0, false)
+                        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", pd, true)
+                        local ps = addSuspect(pd, { follow = s })
+                        ps.diehard = false
+                    end
+                end
             end
-            ncall("SET_PED_KEEP_TASK", d, true)
-            s.willFlee = math.random() < (def.flee or 0.3)
         elseif def.kind == "shootout" then
             local A, B = {}, {}
             for i, m in ipairs(need.peds) do
@@ -8546,9 +8603,20 @@ local function createPolisi()
                 -- ---- bidikan: tersangka yang tidak nekat bisa menyerah ----
                 if s.st == "active" and not s.diehard and aimTgt == p and d < 28.0 then
                     s.aimedAt = s.aimedAt > 0 and s.aimedAt or t
-                    if t - s.aimedAt >= CFG.aimHoldMs and not s.veh then surrender(s, me) end
+                    if t - s.aimedAt >= CFG.aimHoldMs and not s.veh and not (s.follow and not s.out) then surrender(s, me) end
                 elseif aimTgt ~= p then
                     s.aimedAt = 0
+                end
+                -- ---- penumpang ikut pengemudinya (penculikan) ----
+                if s.follow and s.st == "active" then
+                    local f = s.follow
+                    if not s.out and (f.out or f.st == "dead") then
+                        s.out, s.outAt = true, t
+                        if exists(f.veh) then ncall("TASK_LEAVE_VEHICLE", p, f.veh, 0) end
+                    elseif s.out and not s.handsUp and t - s.outAt > 2500 then
+                        s.handsUp = true
+                        if math.random() < 0.2 then fightPlayer(s, me) else surrender(s, me) end
+                    end
                 end
                 -- ---- perilaku per jenis ----
                 if def.kind == "holdup" or def.kind == "snatch" then
@@ -8583,7 +8651,7 @@ local function createPolisi()
                     if s.st == "active" and exists(veh) then
                         if not s.stopped then
                             -- siren menyala di dekat mobil tersangka
-                            if not s.fleeing and sirenOn and distBetween(me, veh) < 28.0 then
+                            if not s.fleeing and (sirenOn or s.forceReact) and distBetween(me, veh) < 28.0 then
                                 if C.sirenSince == 0 then C.sirenSince = t end
                                 if (t - C.sirenSince) / 1000.0 >= CFG.sirenSecs then
                                     C.sirenSince = 0
@@ -8619,7 +8687,14 @@ local function createPolisi()
                             end
                             -- lolos jika terlalu jauh terlalu lama
                             local far = distBetween(me, veh)
-                            if far > 420.0 then
+                            if s.fleeing and Polisi.pot and Polisi.pot.lostCheck then
+                                -- sistem kejar-kejaran: target hilang -> pencarian 60 detik
+                                if Polisi.pot.lostCheck(s, me, veh, far, t) then
+                                    s.st = "fled"
+                                    C.stats.escaped = C.stats.escaped + 1
+                                    notify("~r~[Patroli] Tersangka lolos. Pencarian dihentikan.")
+                                end
+                            elseif far > 420.0 then
                                 s.farSince = s.farSince or t
                                 if t - s.farSince > 12000 then
                                     s.st = "fled"
@@ -8691,13 +8766,7 @@ local function createPolisi()
             end
         else
             -- petunjuk tombol
-            if not C.backupUsed then
-                lockCtrls({ 173 })
-                drawHelpText("~INPUT_FRONTEND_DOWN~ Minta Backup   ~INPUT_FRONTEND_LEFT~ Batalkan panggilan")
-                if ctrlPressed(173) then callBackup(me, px, py, pz) end
-            else
-                drawHelpText("~INPUT_FRONTEND_LEFT~ Batalkan panggilan")
-            end
+            drawHelpText("~INPUT_FRONTEND_UP~ Radio   ~INPUT_FRONTEND_DOWN~ Backup   ~INPUT_FRONTEND_LEFT~ Batalkan panggilan")
         end
         if ctrlPressed(174) and not nearCuff then
             finishCall("~y~[Patroli] Panggilan dibatalkan.", false)
@@ -8757,8 +8826,12 @@ local function createPolisi()
                 return
             end
             if distToPoint(me, C.loc.x, C.loc.y, C.loc.z) <= CFG.spawnDist then
-                notify("~b~[Patroli] Memuat TKP...")
-                startLoading()
+                if C.falseCall then
+                    finishCall("~y~[Patroli] Laporan PALSU - tidak ada apa-apa di TKP. Kode 4.", false)
+                else
+                    notify("~b~[Patroli] Memuat TKP...")
+                    startLoading()
+                end
             end
         elseif C.phase == "loading" then
             ncall("REQUEST_COLLISION_AT_COORD", C.loc.x, C.loc.y, C.loc.z)
@@ -8845,6 +8918,23 @@ local function createPolisi()
                     { model = "sheriff",  label = "Sheriff Cruiser" },
                     { model = "sheriff2", label = "Sheriff SUV" },
                     { model = "sandking", label = "Pickup Lapangan" },
+                },
+            },
+            swat = {
+                name = "SWAT / NOOSE", short = "SWAT", prefix = "SWT",
+                partner = { m = "s_m_y_swat_01", f = "s_m_y_swat_01" },
+                cars = {
+                    { model = "fbi2",   label = "SUV Taktis" },
+                    { model = "riot",   label = "Riot Van" },
+                    { model = "police4", label = "Mobil Sipil" },
+                },
+            },
+            fib = {
+                name = "FIB", short = "FIB", prefix = "FIB",
+                partner = { m = "s_m_m_fibsec_01", f = "s_f_y_cop_01" },
+                cars = {
+                    { model = "fbi",  label = "FIB Buffalo" },
+                    { model = "fbi2", label = "FIB SUV" },
                 },
             },
         }
@@ -10129,6 +10219,1004 @@ local function createPolisi()
     })
 
     ----------------------------------------------------------------
+    -- FITUR ALA "LSPD POTRUL"   -> Polisi.pot
+    ----------------------------------------------------------------
+    -- Dipasang sebagai closure terpisah (bukan local baru) karena batas 200 local createPolisi sudah mepet.
+    --   * 6 panggilan baru: Perampokan Bank, Penculikan, Transaksi Narkoba, Pengejaran Agresif,
+    --     Muscle Car Oranye, Dua Pembalap Jalanan, Serangan Hacker DedSec (+ laporan palsu 10%)
+    --   * Kode prioritas, indikator ancaman, HADIAH UANG per panggilan
+    --   * MENU RADIO DISPATCH   : D-pad ATAS (saat ON DUTY)
+    --       lapor model / plat / koordinat, minta IZIN TEMBAK (50%), Kode 3, Kode 4, cek database,
+    --       mulai kejar / perintah berhenti, minta backup
+    --   * MENU BACKUP           : D-pad BAWAH (11 unit: patroli, sheriff, heli, buzzard, EMS, damkar,
+    --       SWAT, DOA, ranger, transport tahanan, ELITE)
+    --   * SISTEM KEJAR-KEJARAN  : level 1..5 naik menurut waktu (3 mnt = L3, 8 mnt = L4, 13 mnt = L5),
+    --       target hilang -> pencarian 60 detik, peringatan kerusakan properti
+    -- Navigasi menu: D-pad Atas/Bawah, X pilih, Bulat tutup. Selama menu terbuka tombol lain diabaikan.
+    Polisi.pot = (function(H)
+        local ncall, notify, exists, hideEntity = H.ncall, H.notify, H.exists, H.hideEntity
+        local getCoords, dist3, now, truthy = H.getCoords, H.dist3, H.now, H.truthy
+        local drawTextC, hashOf = H.drawTextC, H.hashOf
+        local lockCtrls = H.lockCtrls
+        local distBetween, C, state = H.distBetween, H.C, H.state
+        local track, isDead, lingerAdd = H.track, H.isDead, H.lingerAdd
+        local finishCall, drawRect, drawText, UI = H.finishCall, H.drawRect, H.drawText, H.UI
+        local CALLS, ped = H.CALLS, H.ped
+
+        local POT = {
+            menu = nil, cur = 1,
+            units = {}, cool = {}, vcol = {},
+            fireAuth = false, code3 = false, damage = 0,
+            pt = nil, pStart = 0, pLevel = 0,
+            panel = nil, lastErrAt = 0,
+        }
+
+        ------------------------------------------------------------
+        -- HELPER
+        ------------------------------------------------------------
+        local function num(v, d)
+            if type(v) == "number" and v == v then return v end
+            return d
+        end
+        local function pick(t) return t[math.random(#t)] end
+        local function money(n)
+            local s = tostring(math.floor(n))
+            local out = s:reverse():gsub("(%d%d%d)", "%1.")
+            out = out:reverse()
+            if out:sub(1, 1) == "." then out = out:sub(2) end
+            return out
+        end
+        local function vehOf(e)
+            local v = ncall("GET_VEHICLE_PED_IS_IN", e, false)
+            if type(v) == "number" and v ~= 0 then return v end
+            return nil
+        end
+        local function rawPressed(c)
+            return truthy(ncall("IS_DISABLED_CONTROL_JUST_PRESSED", 0, c))
+        end
+        local function dispatch(msg) notify("~b~[DISPATCH] " .. msg) end
+        local function plateOf(v)
+            local s = ncall("GET_VEHICLE_NUMBER_PLATE_TEXT", v)
+            if type(s) == "string" then
+                s = (s:gsub("^%s+", ""):gsub("%s+$", ""))
+                if s ~= "" then return s end
+            end
+            return "-"
+        end
+        local function nameOf(v)
+            local m = ncall("GET_ENTITY_MODEL", v)
+            local n = m and ncall("GET_DISPLAY_NAME_FROM_VEHICLE_MODEL", m)
+            if type(n) == "string" and n ~= "" and n ~= "CARNOTFOUND" then
+                return n:sub(1, 1):upper() .. n:sub(2):lower()
+            end
+            return "Kendaraan"
+        end
+        local function pay(n)
+            if Polisi.tl and Polisi.tl.addMoney then Polisi.tl.addMoney(n) end
+        end
+
+        ------------------------------------------------------------
+        -- PANGGILAN BARU + HADIAH + ANCAMAN
+        ------------------------------------------------------------
+        local LOC_BANK = {
+            { x =  149.9, y = -1040.2, z = 29.4,  h = 160.0, name = "Fleeca Bank Legion Square" },
+            { x = -351.5, y =   -49.6, z = 49.0,  h = 340.0, name = "Fleeca Bank Hawick" },
+            { x =-1212.9, y =  -330.8, z = 37.8,  h = 297.0, name = "Fleeca Bank Del Perro" },
+            { x =-2962.6, y =   482.6, z = 15.7,  h = 355.0, name = "Fleeca Bank Great Ocean" },
+            { x = 1175.1, y =  2706.6, z = 38.1,  h = 180.0, name = "Fleeca Bank Route 68" },
+            { x =  314.2, y =  -278.6, z = 54.2,  h = 340.0, name = "Fleeca Bank Alta" },
+            { x =  235.0, y =   216.5, z = 106.3, h = 160.0, name = "Pacific Standard Bank" },
+        }
+        local LOC_DRUG = {}
+        for _, l in ipairs(H.LOC_STREET) do LOC_DRUG[#LOC_DRUG + 1] = l end
+        for _, l in ipairs(H.LOC_GANG) do LOC_DRUG[#LOC_DRUG + 1] = l end
+        local HI  = { patroli = true, sheriff = true, swat = true, fib = true }
+        local HIV = { patroli = true, polantas = true, sheriff = true, swat = true, fib = true }
+        local function addCall(d) CALLS[#CALLS + 1] = d end
+        addCall({ id = "bank", kind = "holdup", weight = 4, code = 3, title = "Perampokan Bank", locs = LOC_BANK,
+                  weapon = "WEAPON_CARBINERIFLE", count = 4, armor = 50, fFight = 0.75, fFlee = 0.15,
+                  models = { "g_m_y_mexgoon_01", "g_m_y_salvagoon_01", "g_m_y_korean_01" },
+                  divs = HI, pay = { 8000, 15000 }, threat = "BERSENJATA" })
+        addCall({ id = "narkoba", kind = "holdup", weight = 5, code = 2, title = "Transaksi Narkoba", locs = LOC_DRUG,
+                  weapon = "WEAPON_PISTOL", count = 3, scen = "WORLD_HUMAN_DRUG_DEALER", fFight = 0.25, fFlee = 0.50,
+                  models = { "g_m_y_salvagoon_01", "g_m_y_korean_01", "g_m_y_strpunk_01", "g_m_y_mexgoon_01" },
+                  divs = HI, pay = { 4000, 8000 }, threat = "KEMUNGKINAN BERSENJATA" })
+        addCall({ id = "hacker", kind = "holdup", weight = 3, code = 3, title = "Serangan Hacker DedSec", locs = H.LOC_STREET,
+                  count = 3, scen = "WORLD_HUMAN_STAND_MOBILE", fFight = 0.10, fFlee = 0.40, hack = true,
+                  models = { "a_m_y_hipster_01", "a_m_y_hipster_02", "a_f_y_hipster_02" },
+                  divs = HI, pay = { 12000, 18000 }, threat = "TIDAK BERSENJATA" })
+        addCall({ id = "culik", kind = "vehicle", weight = 4, code = 3, title = "Penculikan (van kabur)", locs = H.LOC_ROAD,
+                  vehPool = { "burrito3", "speedo", "rumpo" }, pass = true, startFlee = true, reckless = true, fleeSpeed = 48.0,
+                  divs = HIV, pay = { 5000, 10000 }, threat = "BERSENJATA" })
+        addCall({ id = "kejar", kind = "vehicle", weight = 5, code = 3, title = "Pengejaran Agresif", locs = H.LOC_ROAD,
+                  vehPool = { "jester", "elegy2", "comet2", "carbonizzare" }, startFlee = true, reckless = true, fleeSpeed = 55.0,
+                  divs = HIV, pay = { 5000, 15000 }, threat = "KEMUNGKINAN BERSENJATA" })
+        addCall({ id = "muscle", kind = "vehicle", weight = 3, code = 3, title = "Muscle Car Oranye Ngebut", locs = H.LOC_ROAD,
+                  vehModels = { "dukes" }, colours = { 38 }, startFlee = true, reckless = true, fleeSpeed = 60.0,
+                  divs = HIV, pay = { 8000, 12000 }, threat = "KEMUNGKINAN BERSENJATA" })
+        addCall({ id = "nfs", kind = "vehicle", weight = 2, code = 3, title = "Dua Pembalap Jalanan", locs = H.LOC_ROAD,
+                  nveh = 2, vehModels = { "jester", "dominator" }, colours = { 111, 0 }, startFlee = true, reckless = true,
+                  fleeSpeed = 62.0, divs = HIV, pay = { 10000, 20000 }, threat = "KEMUNGKINAN BERSENJATA" })
+        -- hadiah untuk panggilan lama + divisi taktis ikut menerima panggilan kode 3
+        local OLD_PAY = { toko = { 2000, 5000 }, spbu = { 1500, 4000 }, mabuk = { 1000, 2500 }, ugal = { 1000, 2500 },
+                          curian = { 3000, 6000 }, geng = { 4000, 10000 }, jambret = { 1000, 3000 }, berisik = { 1000, 3000 },
+                          balap = { 3000, 8000 }, tilang = { 200, 600 }, laka = { 1000, 2500 } }
+        local BY_CODE = { [1] = { 300, 800 }, [2] = { 1000, 3000 }, [3] = { 2000, 6000 } }
+        for _, c in ipairs(CALLS) do
+            if not c.pay then c.pay = OLD_PAY[c.id] or BY_CODE[c.code or 1] or BY_CODE[1] end
+            if (c.code or 0) >= 3 and type(c.divs) == "table" then c.divs.swat = true; c.divs.fib = true end
+        end
+        local function threatOf(def)
+            if def.threat then return def.threat end
+            if def.weapon or def.kind == "shootout" then return "BERSENJATA" end
+            if def.kind == "vehicle" and def.reckless then return "KEMUNGKINAN BERSENJATA" end
+            return "TIDAK BERSENJATA"
+        end
+        function POT.offerInfo(def)
+            local s = "  |  Ancaman: " .. threatOf(def)
+            if def.pay then s = s .. "  |  Hadiah $" .. money(def.pay[1]) .. "-" .. money(def.pay[2]) end
+            return s
+        end
+        function POT.onOffer(def)
+            C.falseCall = math.random() < 0.10          -- 10% laporan palsu
+            POT.fireAuth, POT.code3, POT.damage = false, false, 0
+            POT.endPursuit(true)
+        end
+
+        -- warna kendaraan tersangka (supaya bisa dilaporkan ke dispatch)
+        local COLOURS = { { 0, "Hitam" }, { 111, "Putih" }, { 4, "Perak" }, { 27, "Merah" },
+                          { 64, "Biru" }, { 88, "Kuning" }, { 53, "Hijau" }, { 38, "Oranye" } }
+        function POT.paint(v, def, i)
+            local c = def.colours and def.colours[i]
+            local nm
+            if c then
+                for _, e in ipairs(COLOURS) do if e[1] == c then nm = e[2] end end
+            else
+                local e = pick(COLOURS)
+                c, nm = e[1], e[2]
+            end
+            ncall("SET_VEHICLE_COLOURS", v, c, c)
+            POT.vcol[v] = nm or "tidak diketahui"
+        end
+
+        ------------------------------------------------------------
+        -- LOKASI (jalan + distrik)
+        ------------------------------------------------------------
+        local ZONES = {
+            LEGION = "Legion Square", DOWNT = "Downtown", DTVINE = "Downtown Vinewood", VINE = "Vinewood",
+            ROCKF = "Rockford Hills", STRAW = "Strawberry", DAVIS = "Davis", CHAMH = "Chamberlain Hills",
+            RANCHO = "Rancho", MORN = "Morningwood", VESP = "Vespucci", VCANA = "Vespucci Canals",
+            DELPE = "Del Perro", DELBE = "Del Perro Beach", PBOX = "Pillbox Hill", SKID = "Mission Row",
+            TEXTI = "Textile City", LMESA = "La Mesa", ELYSIAN = "Elysian Island", CYPRE = "Cypress Flats",
+            MURRI = "Murrieta Heights", EBURO = "El Burro Heights", BURTON = "Burton", HAWICK = "Hawick",
+            ALTA = "Alta", MIRR = "Mirror Park", KOREAT = "Little Seoul", GOLF = "GWC & Golfing Society",
+            SANDY = "Sandy Shores", GRAPES = "Grapeseed", PALETO = "Paleto Bay", HARMO = "Harmony",
+            ZQ_UAR = "Davis Quartz", TONGVAH = "Tongva Hills", BANHAMC = "Banham Canyon", CHU = "Chumash",
+            AIRP = "Bandara LSIA", PORT = "Pelabuhan LS", STAD = "Maze Bank Arena", BEACH = "Vespucci Beach",
+            GRAPES2 = "Grapeseed", TATAMO = "Tataviam", HAWICK2 = "Hawick",
+        }
+        local sbuf1, sbuf2
+        local function where(x, y, z)
+            local street, zone
+            pcall(function()
+                if native and native.alloc and native.peek then
+                    sbuf1 = sbuf1 or native.alloc(8)
+                    sbuf2 = sbuf2 or native.alloc(8)
+                    ncall("GET_STREET_NAME_AT_COORD", x, y, z, sbuf1, sbuf2)
+                    local hs = native.peek(sbuf1, "i32")
+                    if type(hs) == "number" and hs ~= 0 then
+                        local n = ncall("GET_STREET_NAME_FROM_HASH_KEY", hs)
+                        if type(n) == "string" and n ~= "" then street = n end
+                    end
+                end
+            end)
+            local zc = ncall("GET_NAME_OF_ZONE", x, y, z)
+            if type(zc) == "string" and zc ~= "" then zone = ZONES[zc:upper()] or zc end
+            return street, zone
+        end
+
+        ------------------------------------------------------------
+        -- TARGET & IDENTITAS (database)
+        ------------------------------------------------------------
+        local function targetSuspect(me)
+            if POT.pt and POT.pt.ped and exists(POT.pt.ped) then
+                return POT.pt, distBetween(me, (POT.pt.veh and exists(POT.pt.veh)) and POT.pt.veh or POT.pt.ped)
+            end
+            local best, bd = nil, 1e9
+            for _, s in ipairs(C.sus or {}) do
+                if s.ped and exists(s.ped) and s.st ~= "fled" then
+                    local d = distBetween(me, (s.veh and exists(s.veh)) and s.veh or s.ped)
+                    if d < bd then best, bd = s, d end
+                end
+            end
+            return best, bd
+        end
+        local FIRST_M = { "James", "Michael", "Robert", "David", "Carlos", "Marcus", "Tyrone", "Dimas", "Kevin", "Jerome" }
+        local FIRST_F = { "Maria", "Linda", "Jessica", "Tanya", "Sofia", "Dewi", "Alicia", "Nicole" }
+        local LAST    = { "Johnson", "Rodriguez", "Williams", "Santos", "Kim", "Moreno", "Carter", "Hughes", "Reyes", "Nguyen", "Brooks", "Castillo" }
+        local WARRANT = { "perampokan bersenjata", "pencurian kendaraan", "penyerangan", "kepemilikan narkotika", "kabur dari tahanan" }
+        local function identity(s)
+            if s.idn then return s.idn end
+            local male = ncall("IS_PED_MALE", s.ped)
+            if male == nil then male = true else male = truthy(male) end
+            local def = C.call
+            local armed
+            if def and (def.weapon or def.kind == "shootout") then armed = "Bersenjata"
+            elseif math.random() < 0.25 then armed = "Kemungkinan bersenjata"
+            else armed = "Tidak bersenjata" end
+            s.idn = {
+                name = pick(male and FIRST_M or FIRST_F) .. " " .. pick(LAST),
+                male = male, age = math.random(18, 62), armed = armed,
+                warrant = (math.random() < 0.35) and pick(WARRANT) or nil,
+            }
+            return s.idn
+        end
+
+        ------------------------------------------------------------
+        -- AKSI RADIO
+        ------------------------------------------------------------
+        local ACK = { "10-4!", "Diterima.", "Copy that.", "Roger." }
+        local function actModel(me)
+            local s = targetSuspect(me)
+            if not (s and s.veh and exists(s.veh)) then dispatch("Negatif, tidak ada kendaraan tersangka yang terlihat."); return end
+            dispatch(pick(ACK) .. " Kendaraan tersangka: " .. nameOf(s.veh) .. ", warna " .. (POT.vcol[s.veh] or "tidak terbaca") .. ".")
+        end
+        local function actPlate(me)
+            local s, d = targetSuspect(me)
+            if not (s and s.veh and exists(s.veh)) then dispatch("Negatif, tidak ada kendaraan tersangka yang terlihat."); return end
+            if d > 25.0 then dispatch("Terlalu jauh untuk membaca plat. Dekati kurang dari 25 m."); return end
+            dispatch(pick(ACK) .. " Plat nomor tersangka: " .. plateOf(s.veh) .. ". Mengecek sistem.")
+        end
+        local function actCoords(me)
+            local x, y, z = getCoords(me)
+            if not x then return end
+            local st, zn = where(x, y, z)
+            dispatch(pick(ACK) .. " Posisi unit: " .. (st or "jalan tak dikenal") .. (zn and (", " .. zn) or "") .. ". Dicatat.")
+        end
+        local function actFire(me)
+            if not C.call and not POT.pt then dispatch("Tidak ada panggilan aktif."); return end
+            if POT.fireAuth then dispatch("Izin menembak sudah aktif."); return end
+            local t = now()
+            if t < (POT.fireCool or 0) then dispatch("Tunggu sebentar sebelum meminta izin lagi."); return end
+            if math.random() < 0.5 then
+                POT.fireAuth = true
+                dispatch("Izin menembak DIBERIKAN! Netralkan ancaman.")
+            else
+                POT.fireCool = t + 15000
+                dispatch("Izin menembak DITOLAK. Gunakan kekuatan minimum.")
+            end
+        end
+        local function actCode3(me)
+            if POT.code3 then dispatch("Kode 3 sudah aktif."); return end
+            POT.code3 = true
+            local v = vehOf(me)
+            if v then ncall("SET_VEHICLE_SIREN", v, true) end
+            dispatch("KODE 3! Semua unit terdekat menuju lokasimu!")
+            POT.request("lspd", true)
+        end
+        local function actCode4(me)
+            for _, s in ipairs(C.sus or {}) do
+                if s.st == "active" or s.st == "surrender" then
+                    dispatch("Negatif, masih ada tersangka yang belum diamankan.")
+                    return
+                end
+            end
+            POT.standDownAll()
+            POT.code3 = false
+            local v = vehOf(me)
+            if v and not (Polisi.ext and Polisi.ext.veh == v) then ncall("SET_VEHICLE_SIREN", v, false) end
+            dispatch("KODE 4. Situasi terkendali, semua unit stand down.")
+            if C.call and C.phase == "scene" then finishCall("~g~[Patroli] Kode 4 - situasi terkendali.", true) end
+        end
+        local function actDatabase(me)
+            local s, d = targetSuspect(me)
+            if not s then dispatch("Tidak ada target untuk diperiksa."); return end
+            if d > 40.0 then dispatch("Target terlalu jauh. Dekati kurang dari 40 m."); return end
+            local id = identity(s)
+            local lines = {
+                "Nama: " .. id.name,
+                "Gender: " .. (id.male and "Pria" or "Wanita") .. "   Usia: " .. id.age,
+            }
+            if s.veh and exists(s.veh) then
+                lines[#lines + 1] = "Kendaraan: " .. nameOf(s.veh) .. " (" .. (POT.vcol[s.veh] or "-") .. ")"
+                lines[#lines + 1] = "Plat: " .. plateOf(s.veh)
+            end
+            lines[#lines + 1] = "Senjata: " .. id.armed
+            lines[#lines + 1] = id.warrant and ("SURAT PENANGKAPAN AKTIF: " .. id.warrant) or "Surat penangkapan: bersih"
+            POT.panel = { title = "DATABASE LSPD", lines = lines, warrant = id.warrant ~= nil, untilAt = now() + 14000 }
+            dispatch(pick(ACK) .. " Hasil database ditampilkan.")
+        end
+        local function actChase(me)
+            local pv = vehOf(me)
+            if not pv then dispatch("Kamu harus di dalam kendaraan untuk mengejar."); return end
+            local px, py, pz = getCoords(me)
+            if not px then return end
+            if C.phase == "scene" and C.call then
+                local hd = math.rad(num(ncall("GET_ENTITY_HEADING", pv), 0.0))
+                local fx, fy = -math.sin(hd), math.cos(hd)
+                local best, bd
+                for _, s in ipairs(C.sus) do
+                    if s.veh and exists(s.veh) and s.st == "active" and not s.fleeing and not s.stopped then
+                        local vx, vy = getCoords(s.veh)
+                        if vx then
+                            local dx, dy = vx - px, vy - py
+                            local d = math.sqrt(dx * dx + dy * dy)
+                            local dot = (d > 0.1) and ((dx * fx + dy * fy) / d) or 0.0
+                            if d <= 50.0 and dot >= 0.6 and (not bd or d < bd) then best, bd = s, d end
+                        end
+                    end
+                end
+                if best then
+                    best.forceReact = true
+                    ncall("SET_VEHICLE_SIREN", pv, true)
+                    dispatch("Perintah berhenti lewat pengeras suara. Tunggu reaksi tersangka.")
+                    return
+                end
+                dispatch("Tidak ada kendaraan tersangka di depan (arahkan moncong, kurang dari 50 m).")
+                return
+            end
+            if C.phase ~= "idle" and C.phase ~= "wrap" then dispatch("Selesaikan panggilan yang aktif dulu."); return end
+            local tl = Polisi.tl
+            local tg = tl and tl.findPullTarget and tl.findPullTarget(pv, px, py, pz)
+            if not tg then dispatch("Tidak ada kendaraan di depan yang bisa dikejar (arahkan moncong, kurang dari 45 m)."); return end
+            POT.beginAmbientChase(tg, pv)
+        end
+        function POT.beginAmbientChase(tg, pv)
+            local v, d = tg.veh, tg.drv
+            local x, y, z = getCoords(v)
+            if not (x and d) then return end
+            ncall("SET_ENTITY_AS_MISSION_ENTITY", v, true, true)
+            ncall("SET_ENTITY_AS_MISSION_ENTITY", d, true, true)
+            track(v); track(d)
+            local def = { id = "chase", kind = "vehicle", code = 3, title = "Pengejaran Kendaraan", reckless = true,
+                          pay = { 3000, 7000 }, threat = "KEMUNGKINAN BERSENJATA" }
+            local st, zn = where(x, y, z)
+            C.call, C.loc = def, { x = x, y = y, z = z, h = 0.0, name = st or zn or "jalan" }
+            C.falseCall = false
+            C.sus, C.backupUsed, C.backup = {}, false, nil
+            C.phase, C.sirenSince = "scene", 0
+            POT.fireAuth, POT.code3, POT.damage = false, false, 0
+            local s = { ped = d, st = "active", fate = "flee", aimedAt = 0, veh = v, stopped = false, runAt = 0,
+                        diehard = false, willFlee = true, fleeing = true }
+            C.sus[1] = s
+            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", d, true)
+            ncall("SET_PED_FLEE_ATTRIBUTES", d, 0, false)
+            ncall("SET_DRIVER_ABILITY", d, 1.0)
+            ncall("TASK_VEHICLE_DRIVE_WANDER", d, v, 50.0, 1074528293)
+            ncall("SET_PED_KEEP_TASK", d, true)
+            ncall("SET_VEHICLE_SIREN", pv, true)
+            if H.showCallBlip then H.showCallBlip(x, y, z, 1, "Target pengejaran", false) end
+            notify("~r~[Patroli] Pengejaran dimulai! Target: " .. nameOf(v) .. " " .. plateOf(v))
+        end
+
+        ------------------------------------------------------------
+        -- KEJAR-KEJARAN (level naik menurut waktu, target hilang, kerusakan)
+        ------------------------------------------------------------
+        local LV = { { 0, 1 }, { 90, 2 }, { 180, 3 }, { 480, 4 }, { 780, 5 } }
+        local function activeChase()
+            for _, s in ipairs(C.sus or {}) do
+                if s.fleeing and s.st == "active" and not s.stopped and s.veh and exists(s.veh) then return s end
+            end
+            return nil
+        end
+        function POT.endPursuit(silent)
+            if POT.pt and not silent then dispatch("Pengejaran berakhir.") end
+            POT.pt, POT.pLevel, POT.pStart = nil, 0, 0
+        end
+        -- dipanggil dari updateSuspects untuk tersangka yang kabur; true = target lolos
+        function POT.lostCheck(s, me, veh, far, t)
+            local visible = far < 120.0
+            if visible then
+                local los = ncall("HAS_ENTITY_CLEAR_LOS_TO_ENTITY", me, veh, 17)
+                visible = (los == nil) or truthy(los)
+            end
+            if far <= 60.0 then visible = true end
+            if visible then
+                if s.lostSince then notify("~g~[Pengejaran] Kontak visual kembali!") end
+                s.lostSince = nil
+                return false
+            end
+            if not s.lostSince then
+                s.lostSince = t
+                notify("~o~[Pengejaran] Target HILANG dari pandangan! Cari dalam 60 detik.")
+            end
+            return (t - s.lostSince) >= 60000
+        end
+        local function pursuitTick(me, px, py, pz, t)
+            local s = (C.phase == "scene") and activeChase() or nil
+            if not s then
+                if POT.pt then POT.endPursuit(false) end
+                return
+            end
+            if not POT.pt then
+                POT.pStart, POT.pLevel = t, 1
+                POT.pt = s
+                dispatch("PENGEJARAN dimulai! Target: " .. nameOf(s.veh) .. " (" .. (POT.vcol[s.veh] or "warna ?") .. "). Unit menuju lokasimu.")
+                POT.request("lspd", true)
+            else
+                POT.pt = s
+            end
+            local el = (t - POT.pStart) / 1000
+            local lvl = 1
+            for _, e in ipairs(LV) do if el >= e[1] then lvl = e[2] end end
+            if lvl > POT.pLevel then
+                POT.pLevel = lvl
+                if lvl == 2 then
+                    dispatch("Pengejaran berlanjut. Unit tambahan bergabung.")
+                    POT.request("lssd", true)
+                elseif lvl == 3 then
+                    dispatch("LEVEL 3 - Manuver PIT diizinkan! Unit ELITE siap dikerahkan (menu backup).")
+                elseif lvl == 4 then
+                    dispatch("LEVEL 4 - Unit ELITE diterjunkan! Kekuatan mematikan diizinkan.")
+                    POT.fireAuth = true
+                    POT.request("elite", true)
+                elseif lvl == 5 then
+                    dispatch("LEVEL 5 - Mobilisasi penuh! Helikopter dikerahkan.")
+                    POT.fireAuth = true
+                    POT.request("heli", true)
+                end
+            end
+            local pv = vehOf(me)
+            if pv and t >= (POT.dmgAt or 0) and truthy(ncall("HAS_ENTITY_COLLIDED_WITH_ANYTHING", pv)) then
+                POT.dmgAt = t + 4000
+                POT.damage = POT.damage + 1
+                if t - (POT.dmgWarn or -99999) > 20000 then
+                    POT.dmgWarn = t
+                    dispatch("Peringatan! Kerusakan properti. Kurangi tabrakan, hadiah dipotong.")
+                end
+            end
+        end
+
+        ------------------------------------------------------------
+        -- UNIT BACKUP (11 jenis)
+        ------------------------------------------------------------
+        local UNITS = {
+            { id = "lspd",   label = "LSPD Patroli",          veh = "police",    crew = { "s_m_y_cop_01", "s_m_y_cop_01" },           weapon = "WEAPON_PISTOL", role = "cop", chase = true },
+            { id = "lssd",   label = "LSSD Sheriff",          veh = "sheriff",   crew = { "s_m_y_sheriff_01", "s_m_y_sheriff_01" },   weapon = "WEAPON_PISTOL", role = "cop", chase = true },
+            { id = "heli",   label = "LSPD Helikopter",       veh = "polmav",    crew = { "s_m_y_cop_01" },                           role = "air", air = true },
+            { id = "buzz",   label = "Buzzard Serang",        veh = "buzzard",   crew = { "s_m_y_pilot_01", "s_m_y_swat_01", "s_m_y_swat_01" },
+              seatMap = { -1, 1, 2 }, weapon = "WEAPON_CARBINERIFLE", role = "air", air = true, gunner = true },
+            { id = "ems",    label = "EMS / Ambulans",        veh = "ambulance", crew = { "s_m_m_paramedic_01", "s_m_m_paramedic_01" }, role = "ems" },
+            { id = "fire",   label = "Pemadam Kebakaran",     veh = "firetruk",  crew = { "s_m_y_fireman_01", "s_m_y_fireman_01" },   role = "fire" },
+            { id = "swat",   label = "FBI SWAT",              veh = "fbi2",      crew = { "s_m_y_swat_01", "s_m_y_swat_01", "s_m_y_swat_01", "s_m_y_swat_01" },
+              weapon = "WEAPON_CARBINERIFLE", role = "cop", chase = true },
+            { id = "doa",    label = "Agen DOA",              veh = "fbi",       crew = { "s_m_m_fibsec_01", "s_m_m_fibsec_01" },     weapon = "WEAPON_SMG", role = "cop", chase = true },
+            { id = "ranger", label = "SAPR Ranger",           veh = "pranger",   crew = { "s_m_y_ranger_01", "s_m_y_ranger_01" },     weapon = "WEAPON_PUMPSHOTGUN", role = "cop" },
+            { id = "saspa",  label = "SASPA Transport Tahanan", veh = "policet",  crew = { "s_m_m_prisguard_01", "s_m_m_prisguard_01" }, role = "transport" },
+            { id = "elite",  label = "ELITE Interceptor",     veh = "police3",   crew = { "s_m_y_swat_01" }, nveh = 2,
+              weapon = "WEAPON_CARBINERIFLE", role = "cop", chase = true, elite = true },
+        }
+        local COOLDOWN_MS, MAX_UNITS = 60000, 7
+
+        local function unitDef(id)
+            for _, u in ipairs(UNITS) do if u.id == id then return u end end
+            return nil
+        end
+        function POT.request(id, force)
+            local def = unitDef(id)
+            if not def then return false end
+            local t = now()
+            if not force and t < (POT.cool[id] or 0) then
+                dispatch(def.label .. " belum siap (" .. math.ceil((POT.cool[id] - t) / 1000) .. " d).")
+                return false
+            end
+            if def.elite and not force and not (POT.pt and POT.pLevel >= 3) then
+                dispatch("Unit ELITE hanya tersedia setelah 3 menit pengejaran.")
+                return false
+            end
+            if #POT.units >= MAX_UNITS then dispatch("Semua unit sedang bertugas, tunggu sebentar."); return false end
+            local u = { def = def, phase = "load", reqAt = t, crew = {}, hashes = {}, vehs = {}, drivers = {}, ch = {} }
+            local function need(name)
+                local h = hashOf(name)
+                if h then u.hashes[#u.hashes + 1] = h; ncall("REQUEST_MODEL", h) end
+                return h
+            end
+            u.vh = need(def.veh)
+            for i, nme in ipairs(def.crew) do u.ch[i] = need(nme) end
+            if def.weapon then hashOf(def.weapon) end
+            if not u.vh then dispatch("Model unit " .. def.label .. " tidak ditemukan."); return false end
+            POT.units[#POT.units + 1] = u
+            POT.cool[id] = t + COOLDOWN_MS
+            dispatch(pick(ACK) .. " " .. def.label .. " dikerahkan ke lokasimu!")
+            return true
+        end
+
+        local function nodeNear(x, y, z)
+            local nx, ny, nz
+            pcall(function()
+                if not (native and native.alloc and native.peek) then return end
+                POT.nbuf = POT.nbuf or native.alloc(32)
+                if not POT.nbuf then return end
+                if truthy(ncall("GET_CLOSEST_VEHICLE_NODE", x, y, z, POT.nbuf, 1, 3.0, 0)) then
+                    local a, b, c = native.peek(POT.nbuf, "f32", 0), native.peek(POT.nbuf, "f32", 8), native.peek(POT.nbuf, "f32", 16)
+                    if type(a) == "number" and type(b) == "number" and type(c) == "number" then nx, ny, nz = a, b, c end
+                end
+            end)
+            if nx and nz and math.abs(nx - x) < 80.0 and math.abs(ny - y) < 80.0 and nz > -50.0 then return nx, ny, nz end
+            return nil
+        end
+
+        local function spawnUnit(u, me, px, py, pz)
+            local def = u.def
+            local pv = vehOf(me)
+            local ph = num(ncall("GET_ENTITY_HEADING", pv or me), 0.0)
+            local hr = math.rad(ph)
+            local bx, by = math.sin(hr), -math.cos(hr)         -- arah ke BELAKANG pemain
+            for i = 1, (def.nveh or 1) do
+                local d = (def.air and 230.0 or 150.0) + (i - 1) * 25.0
+                local x, y, z = px + bx * d, py + by * d, pz
+                if def.air then
+                    z = pz + 70.0
+                else
+                    local nx, ny, nz = nodeNear(x, y, z)
+                    if nx then x, y, z = nx, ny, nz end
+                end
+                local v = ncall("CREATE_VEHICLE", u.vh, x, y, z + (def.air and 0.0 or 1.0), ph, false, false, false)
+                if type(v) ~= "number" or v == 0 then break end
+                ncall("SET_ENTITY_AS_MISSION_ENTITY", v, true, true)
+                u.vehs[#u.vehs + 1] = v
+                if def.air then
+                    ncall("SET_VEHICLE_ENGINE_ON", v, true, true, false)
+                    ncall("SET_HELI_BLADES_FULL_SPEED", v)
+                else
+                    ncall("SET_VEHICLE_ON_GROUND_PROPERLY", v)
+                end
+                ncall("SET_VEHICLE_SIREN", v, true)
+                for k, hash in ipairs(u.ch) do
+                    local seat = (def.seatMap and def.seatMap[k]) or (k - 2)
+                    local c = ncall("CREATE_PED_INSIDE_VEHICLE", v, 6, hash, seat, false, false)
+                    if type(c) == "number" and c ~= 0 then
+                        ncall("SET_ENTITY_AS_MISSION_ENTITY", c, true, true)
+                        ncall("SET_PED_FLEE_ATTRIBUTES", c, 0, false)
+                        ncall("SET_PED_COMBAT_ATTRIBUTES", c, 46, true)
+                        ncall("SET_PED_CAN_BE_DRAGGED_OUT", c, false)
+                        if def.weapon then
+                            local wh = hashOf(def.weapon)
+                            if wh then
+                                ncall("GIVE_WEAPON_TO_PED", c, wh, 250, false, true)
+                                ncall("SET_CURRENT_PED_WEAPON", c, wh, true)
+                            end
+                        end
+                        u.crew[#u.crew + 1] = { ped = c, veh = v, seat = seat }
+                        if seat == -1 then u.drivers[i] = c end
+                    end
+                end
+            end
+            return #u.vehs > 0
+        end
+
+        local function standDown(u, silent)
+            if u.phase == "dead" then return end
+            u.phase = "dead"
+            local def = u.def
+            for _, v in ipairs(u.vehs) do
+                if exists(v) then
+                    if def.air then
+                        hideEntity(v)
+                    else
+                        ncall("SET_VEHICLE_SIREN", v, false)
+                        for _, m in ipairs(u.crew) do
+                            if m.veh == v and exists(m.ped) and not isDead(m.ped) then
+                                ncall("CLEAR_PED_TASKS_IMMEDIATELY", m.ped)
+                                ncall("SET_PED_INTO_VEHICLE", m.ped, v, m.seat)
+                            end
+                        end
+                        for _, drv in pairs(u.drivers) do
+                            if exists(drv) and truthy(ncall("IS_PED_IN_VEHICLE", drv, v, false)) then
+                                ncall("TASK_VEHICLE_DRIVE_WANDER", drv, v, 25.0, 786603)
+                                ncall("SET_PED_KEEP_TASK", drv, true)
+                            end
+                        end
+                        lingerAdd(v)
+                    end
+                end
+            end
+            for _, m in ipairs(u.crew) do
+                if def.air then hideEntity(m.ped) else lingerAdd(m.ped) end
+            end
+            if POT.transport == u then POT.transport = nil end
+            if not silent then dispatch(def.label .. " kembali ke markas.") end
+        end
+        function POT.standDownAll()
+            for _, u in ipairs(POT.units) do standDown(u, true) end
+        end
+
+        local function arrive(u, t)
+            local def = u.def
+            u.phase, u.arrAt = "arrived", t
+            for _, m in ipairs(u.crew) do
+                if exists(m.ped) and not isDead(m.ped) then ncall("TASK_LEAVE_VEHICLE", m.ped, m.veh, 0) end
+            end
+            if def.role == "transport" then
+                POT.transport = u
+                notify("~b~[SASPA] Unit transport tiba. Tahanan yang diborgol akan dibawa.")
+            else
+                dispatch(def.label .. " tiba di lokasi.")
+            end
+        end
+
+        local function unitTick(u, me, px, py, pz, t)
+            local def = u.def
+            if u.phase == "load" then
+                local ready = true
+                for _, h in ipairs(u.hashes) do
+                    if not truthy(ncall("HAS_MODEL_LOADED", h)) then ready = false; break end
+                end
+                if ready then
+                    if spawnUnit(u, me, px, py, pz) then
+                        u.phase, u.goAt, u.taskAt = "go", t, 0
+                    else
+                        dispatch("Unit " .. def.label .. " gagal dikerahkan.")
+                        u.phase = "dead"
+                    end
+                    for _, h in ipairs(u.hashes) do ncall("SET_MODEL_AS_NO_LONGER_NEEDED", h) end
+                elseif t - u.reqAt > 7000 then
+                    dispatch("Unit " .. def.label .. " gagal dimuat.")
+                    for _, h in ipairs(u.hashes) do ncall("SET_MODEL_AS_NO_LONGER_NEEDED", h) end
+                    u.phase = "dead"
+                end
+                return
+            end
+            if u.phase == "dead" then return end
+            local anyVeh = false
+            for _, v in ipairs(u.vehs) do if exists(v) then anyVeh = true end end
+            if not anyVeh then u.phase = "dead"; return end
+            local tv = POT.pt and POT.pt.veh
+            if tv and not exists(tv) then tv = nil end
+
+            if u.phase == "go" then
+                if t >= u.taskAt then
+                    u.taskAt = t + (def.air and 8000 or 3500)
+                    for i, drv in pairs(u.drivers) do
+                        local v = u.vehs[i]
+                        if v and exists(drv) and exists(v) and not isDead(drv) then
+                            if def.air then
+                                local tgt = tv or vehOf(me) or me
+                                ncall("TASK_HELI_CHASE", drv, tgt, 0.0, -15.0, 35.0)
+                            elseif def.chase and tv then
+                                ncall("TASK_VEHICLE_CHASE", drv, tv)
+                            else
+                                local model = ncall("GET_ENTITY_MODEL", v)
+                                ncall("TASK_VEHICLE_DRIVE_TO_COORD", drv, v, px, py, pz, 34.0, 0, model, 786603, 6.0, 1.0)
+                            end
+                            ncall("SET_PED_KEEP_TASK", drv, true)
+                        end
+                    end
+                end
+                if def.air then
+                    if def.gunner and t - u.goAt > 6000 then
+                        u.phase = "hover"
+                        for _, m in ipairs(u.crew) do
+                            if m.seat >= 0 and exists(m.ped) and not isDead(m.ped) then
+                                ncall("TASK_COMBAT_HATED_TARGETS_AROUND_PED", m.ped, 80.0, 0)
+                            end
+                        end
+                    end
+                elseif not (def.chase and tv) then
+                    local lead = u.vehs[1]
+                    if distBetween(lead, me) < 22.0 or t - u.goAt > 50000 then arrive(u, t) end
+                end
+            elseif u.phase == "hover" then
+                if t >= u.taskAt then
+                    u.taskAt = t + 8000
+                    local drv = u.drivers[1]
+                    if drv and exists(drv) and not isDead(drv) then
+                        ncall("TASK_HELI_CHASE", drv, tv or vehOf(me) or me, 0.0, -15.0, 35.0)
+                    end
+                end
+            elseif u.phase == "arrived" then
+                if not u.acted and t - u.arrAt > 2500 then
+                    u.acted = true
+                    for _, m in ipairs(u.crew) do
+                        if exists(m.ped) and not isDead(m.ped) then
+                            if def.role == "cop" then
+                                ncall("SET_PED_COMBAT_ATTRIBUTES", m.ped, 5, true)
+                                ncall("TASK_COMBAT_HATED_TARGETS_AROUND_PED", m.ped, 60.0, 0)
+                            elseif def.role == "ems" then
+                                ncall("TASK_START_SCENARIO_IN_PLACE", m.ped, "CODE_HUMAN_MEDIC_TEND_TO_DEAD", 0, true)
+                            elseif def.role == "fire" then
+                                ncall("TASK_START_SCENARIO_IN_PLACE", m.ped, "WORLD_HUMAN_STAND_IMPATIENT", 0, true)
+                            elseif def.role == "transport" then
+                                ncall("TASK_START_SCENARIO_IN_PLACE", m.ped, "WORLD_HUMAN_GUARD_STAND", 0, true)
+                            end
+                        end
+                    end
+                    if def.role == "ems" then
+                        local hp, mx = num(ncall("GET_ENTITY_HEALTH", me), 0), num(ncall("GET_ENTITY_MAX_HEALTH", me), 0)
+                        if mx > 0 and hp < mx then
+                            ncall("SET_ENTITY_HEALTH", me, mx, 0)
+                            notify("~g~[EMS] Paramedis merawat lukamu.")
+                        end
+                    end
+                end
+                if C.phase ~= "scene" and C.phase ~= "enroute" and t - u.arrAt > 75000 then standDown(u) end
+                if t - u.arrAt > 480000 then standDown(u) end
+            end
+        end
+        local function unitsTick(me, px, py, pz, t)
+            for i = #POT.units, 1, -1 do
+                local u = POT.units[i]
+                local ok, err = pcall(unitTick, u, me, px, py, pz, t)
+                if not ok then
+                    u.phase = "dead"
+                    if t - POT.lastErrAt > 3000 then POT.lastErrAt = t; notify("~r~[Backup] error: " .. tostring(err)) end
+                end
+                if u.phase == "dead" then table.remove(POT.units, i) end
+            end
+        end
+
+        -- SASPA: tahanan yang sudah diborgol dibawa
+        local function transportTick(me, t)
+            local u = POT.transport
+            if not u then return end
+            if u.phase == "dead" then POT.transport = nil; return end
+            if u.phase ~= "arrived" or t - u.arrAt < 4000 then return end
+            for _, s in ipairs(C.sus or {}) do
+                if s.st == "cuffed" and not s.hid and exists(s.ped) then
+                    s.hid = true
+                    hideEntity(s.ped)
+                    notify("~b~[SASPA] Tahanan dibawa ke penjara.")
+                end
+            end
+        end
+
+        -- DedSec: kendaraan polisi diretas / radio diacak
+        local function hackTick(me, t)
+            if POT.hackVeh and t >= (POT.hackUntil or 0) then
+                if exists(POT.hackVeh) then ncall("SET_VEHICLE_ENGINE_ON", POT.hackVeh, true, true, true) end
+                POT.hackVeh = nil
+            end
+            local def = C.call
+            if not (def and def.hack and C.phase == "scene") then return end
+            if POT.hackVeh or t < (POT.hackNext or 0) then return end
+            local near
+            for _, s in ipairs(C.sus or {}) do
+                if s.st == "active" and exists(s.ped) and distBetween(me, s.ped) < 100.0 then near = s; break end
+            end
+            if not near then return end
+            POT.hackNext = t + math.random(14000, 22000)
+            local v = vehOf(me)
+            if v then
+                POT.hackVeh, POT.hackUntil = v, t + 3000
+                ncall("SET_VEHICLE_ENGINE_ON", v, false, true, true)
+                notify("~r~[DEDSEC] Sistem kendaraan diretas! Mesin mati sesaat.")
+            else
+                POT.jamUntil = t + 8000
+                notify("~r~[DEDSEC] Radio dispatch diretas! Sinyal kacau 8 detik.")
+            end
+        end
+
+        ------------------------------------------------------------
+        -- MENU (radio + backup)
+        ------------------------------------------------------------
+        local RADIO = {
+            { label = "Lapor model kendaraan",     fn = actModel },
+            { label = "Lapor plat nomor",          fn = actPlate },
+            { label = "Lapor koordinat / lokasi",  fn = actCoords },
+            { label = "Minta IZIN TEMBAK",         fn = actFire },
+            { label = "Umumkan KODE 3",            fn = actCode3 },
+            { label = "Umumkan KODE 4",            fn = actCode4 },
+            { label = "Cek database tersangka",    fn = actDatabase },
+            { label = "Kejar / perintah berhenti", fn = actChase },
+            { label = "Minta backup >",            sub = "backup" },
+        }
+        local function backupRows()
+            local rows, t = {}, now()
+            for _, u in ipairs(UNITS) do
+                local st
+                if u.elite and not (POT.pt and POT.pLevel >= 3) then st = "terkunci"
+                elseif t < (POT.cool[u.id] or 0) then st = math.ceil((POT.cool[u.id] - t) / 1000) .. "d"
+                else st = "siap" end
+                rows[#rows + 1] = { label = u.label, status = st, id = u.id }
+            end
+            return rows
+        end
+        local function drawMenuPanel(title, rows, hint)
+            local pw, cx = 0.25, 0.862
+            local left = cx - pw / 2
+            local rowH = 0.032
+            local y = UI.top
+            drawRect(cx, y + UI.headerH / 2, pw, UI.headerH, 0, 120, 255, 230)
+            drawText(title, left + 0.008, y + UI.headerH / 2 - 0.016, 0.42, 255, 255, 255, 255)
+            y = y + UI.headerH
+            for i, r in ipairs(rows) do
+                local cy = y + rowH / 2
+                local sel = (i == POT.cur)
+                drawRect(cx, cy, pw, rowH, sel and 255 or 0, sel and 255 or 0, sel and 255 or 0, sel and 235 or 170)
+                local tc = sel and 0 or 255
+                drawText(r.label, left + 0.008, cy - 0.013, 0.33, tc, tc, tc, 255)
+                if r.status then
+                    local lock = (r.status == "terkunci")
+                    local good = (r.status == "siap")
+                    local cr, cg, cb = 255, 170, 40
+                    if good then cr, cg, cb = 0, 170, 60 elseif lock then cr, cg, cb = 220, 60, 60 end
+                    drawText(r.status, left + pw - 0.055, cy - 0.013, 0.30, cr, cg, cb, 255)
+                end
+                y = y + rowH
+            end
+            drawRect(cx, y + UI.footerH / 2, pw, UI.footerH, 20, 20, 20, 220)
+            drawText(hint, left + 0.008, y + UI.footerH / 2 - 0.012, 0.27, 200, 200, 200, 255)
+        end
+        local function menuTick(me, px, py, pz, t)
+            local E = Polisi.ext
+            -- Atas/Bawah dipakai untuk menu: matikan aksi asli (HP / roda karakter) supaya bisa dibaca
+            ncall("DISABLE_CONTROL_ACTION", 0, 172, true)
+            ncall("DISABLE_CONTROL_ACTION", 0, 173, true)
+            ncall("DISABLE_CONTROL_ACTION", 0, 27, true)
+            ncall("DISABLE_CONTROL_ACTION", 0, 19, true)
+            if not POT.menu then
+                if (E and E.busy and E.busy()) or state.menuOpen or state.swap or C.phase == "offer" then return end
+                local up, down = rawPressed(172), rawPressed(173)
+                if not (up or down) then return end
+                if t < (POT.jamUntil or 0) then notify("~r~[Radio] Sinyal terganggu!"); return end
+                POT.menu, POT.cur = up and "radio" or "backup", 1
+                return
+            end
+            local rows
+            if POT.menu == "radio" then rows = RADIO else rows = backupRows() end
+            local n = #rows
+            if POT.cur > n then POT.cur = n end
+            lockCtrls({ 172, 173, 201, 200 })
+            for _, c in ipairs({ 140, 141, 142, 24, 25, 257 }) do ncall("DISABLE_CONTROL_ACTION", 0, c, true) end
+            drawMenuPanel(POT.menu == "radio" and "RADIO DISPATCH" or "MINTA BACKUP", rows,
+                "Atas/Bawah  X: pilih  Bulat: tutup")
+            if rawPressed(200) or rawPressed(177) then
+                if POT.menu == "backup" and POT.back == "radio" then POT.menu, POT.cur, POT.back = "radio", 1, nil
+                else POT.menu, POT.back = nil, nil end
+                return
+            end
+            if rawPressed(172) then
+                POT.cur = POT.cur - 1
+                if POT.cur < 1 then POT.cur = n end
+            elseif rawPressed(173) then
+                POT.cur = POT.cur + 1
+                if POT.cur > n then POT.cur = 1 end
+            elseif rawPressed(201) or rawPressed(191) then
+                local r = rows[POT.cur]
+                if POT.menu == "radio" then
+                    if r.sub then
+                        POT.menu, POT.cur, POT.back = r.sub, 1, "radio"
+                    else
+                        POT.menu = nil
+                        local ok, err = pcall(r.fn, me)
+                        if not ok then notify("~r~[Radio] error: " .. tostring(err)) end
+                    end
+                else
+                    POT.menu, POT.back = nil, nil
+                    POT.request(r.id, false)
+                end
+            end
+        end
+
+        ------------------------------------------------------------
+        -- HUD
+        ------------------------------------------------------------
+        function POT.hud()
+            local t = now()
+            local y = 0.062
+            if C.call and (C.phase == "enroute" or C.phase == "loading" or C.phase == "scene") and C.call.pay then
+                drawTextC("Ancaman: " .. threatOf(C.call) .. "   Hadiah $" .. money(C.call.pay[1]) .. "-" .. money(C.call.pay[2]),
+                    0.5, y, 0.28, 255, 215, 120, 225)
+                y = y + 0.024
+            end
+            if POT.fireAuth or POT.code3 then
+                local s = (POT.code3 and "KODE 3 AKTIF   " or "") .. (POT.fireAuth and "IZIN TEMBAK AKTIF" or "")
+                drawTextC(s, 0.5, y, 0.30, 255, 200, 60, 235)
+                y = y + 0.024
+            end
+            local s = POT.pt
+            if s then
+                local el = math.floor((t - POT.pStart) / 1000)
+                drawTextC(string.format("PENGEJARAN  LEVEL %d   %02d:%02d", POT.pLevel, math.floor(el / 60), el % 60),
+                    0.5, y, 0.32, 255, 70, 70, 240)
+                y = y + 0.026
+                if s.lostSince then
+                    local left = math.max(0, 60 - math.floor((t - s.lostSince) / 1000))
+                    drawTextC("TARGET HILANG - PENCARIAN " .. left .. " d", 0.5, y, 0.30, 255, 190, 60, 240)
+                end
+            end
+            local P = POT.panel
+            if P then
+                if t >= P.untilAt then
+                    POT.panel = nil
+                else
+                    local cx, w = 0.135, 0.24
+                    local h = 0.04 + #P.lines * 0.028
+                    drawRect(cx, 0.28 + h / 2, w, h, 10, 15, 30, 225)
+                    drawRect(cx, 0.28 + 0.018, w, 0.036, P.warrant and 200 or 0, P.warrant and 40 or 110, P.warrant and 40 or 230, 235)
+                    drawText(P.title, cx - w / 2 + 0.008, 0.28 + 0.004, 0.36, 255, 255, 255, 255)
+                    for i, ln in ipairs(P.lines) do
+                        local red = ln:find("SURAT PENANGKAPAN AKTIF", 1, true) ~= nil
+                        drawText(ln, cx - w / 2 + 0.008, 0.28 + 0.040 + (i - 1) * 0.028, 0.30,
+                            red and 255 or 235, red and 90 or 235, red and 90 or 235, 255)
+                    end
+                end
+            end
+        end
+
+        ------------------------------------------------------------
+        -- AKHIR PANGGILAN / RESET / TICK
+        ------------------------------------------------------------
+        function POT.onFinish(success)
+            local def = C.call
+            if success and def and def.pay then
+                local total, arrested, dead, disp = #C.sus, 0, 0, 0
+                for _, s in ipairs(C.sus) do
+                    if s.st == "cuffed" then arrested = arrested + 1
+                    elseif s.st == "dead" then dead = dead + 1
+                    elseif s.st == "dispersed" then disp = disp + 1 end
+                end
+                local done = arrested + dead + disp
+                if total > 0 and done > 0 then
+                    local amt = math.random(def.pay[1], def.pay[2]) * (0.4 + 0.6 * (done / total))
+                    if POT.fireAuth and dead > 0 then amt = amt * 1.10 end
+                    local pen = math.min(0.4, (POT.damage or 0) * 0.05)
+                    amt = math.floor(amt * (1 - pen) / 10) * 10
+                    pay(amt)
+                    notify("~g~[Hadiah] +$" .. money(amt) .. (pen > 0 and (" (potongan kerusakan " .. math.floor(pen * 100) .. "%)") or ""))
+                else
+                    notify("~y~[Patroli] Tersangka lolos - tidak ada hadiah.")
+                end
+            end
+            POT.standDownAll()
+            POT.endPursuit(true)
+            POT.fireAuth, POT.code3, POT.damage, POT.menu = false, false, 0, nil
+        end
+        function POT.reset()
+            for _, u in ipairs(POT.units) do
+                for _, h in ipairs(u.hashes or {}) do ncall("SET_MODEL_AS_NO_LONGER_NEEDED", h) end
+                for _, v in ipairs(u.vehs or {}) do hideEntity(v) end
+                for _, m in ipairs(u.crew or {}) do hideEntity(m.ped) end
+            end
+            if POT.hackVeh and exists(POT.hackVeh) then ncall("SET_VEHICLE_ENGINE_ON", POT.hackVeh, true, true, true) end
+            POT.units, POT.cool, POT.vcol = {}, {}, {}
+            POT.menu, POT.back, POT.panel, POT.transport, POT.hackVeh = nil, nil, nil, nil, nil
+            POT.fireAuth, POT.code3, POT.damage = false, false, 0
+            POT.pt, POT.pLevel, POT.pStart = nil, 0, 0
+        end
+        local function safe(tag, fn, ...)
+            local ok, err = pcall(fn, ...)
+            if not ok and now() - POT.lastErrAt > 3000 then
+                POT.lastErrAt = now()
+                notify("~r~[Radio/" .. tag .. "] error: " .. tostring(err))
+            end
+        end
+        function POT.tick(me)
+            local px, py, pz = getCoords(me)
+            if not px then return end
+            local t = now()
+            safe("menu", menuTick, me, px, py, pz, t)
+            safe("unit", unitsTick, me, px, py, pz, t)
+            safe("kejar", pursuitTick, me, px, py, pz, t)
+            safe("hack", hackTick, me, t)
+            safe("tahanan", transportTick, me, t)
+        end
+
+        -- pasang di hook divisi (onFinish / reset) tanpa mengubah kodenya
+        local E = Polisi.ext
+        if E then
+            local oldFinish, oldReset = E.onFinish, E.reset
+            E.onFinish = function(success)
+                pcall(POT.onFinish, success)
+                if oldFinish then return oldFinish(success) end
+            end
+            E.reset = function()
+                pcall(POT.reset)
+                if oldReset then return oldReset() end
+            end
+        end
+        return POT
+    end)({
+        ncall = ncall, notify = notify, exists = exists, hideEntity = hideEntity,
+        getCoords = getCoords, dist3 = dist3, now = now, truthy = truthy,
+        drawTextC = drawTextC, lockCtrls = lockCtrls, hashOf = hashOf,
+        distBetween = distBetween, C = C, state = state, track = track, isDead = isDead,
+        lingerAdd = lingerAdd, finishCall = finishCall, drawRect = drawRect, drawText = drawText,
+        UI = UI, CALLS = CALLS, ped = ped, showCallBlip = showCallBlip,
+        LOC_STREET = LOC_STREET, LOC_GANG = LOC_GANG, LOC_ROAD = LOC_ROAD,
+    })
+
+    ----------------------------------------------------------------
     -- LOGIKA PER FRAME (tanpa while / WAIT)
     ----------------------------------------------------------------
     local function blockMenuKeys()
@@ -10164,6 +11252,13 @@ local function createPolisi()
                 if not okT and now() - (Polisi.tl.lastErrAt or 0) > 3000 then
                     Polisi.tl.lastErrAt = now()
                     notify("~r~[Tilang] error: " .. tostring(errT))
+                end
+            end
+            if Polisi.pot and Polisi.pot.tick then
+                local okR, errR = pcall(Polisi.pot.tick, pedEntity)
+                if not okR and now() - (Polisi.pot.lastErrAt or 0) > 3000 then
+                    Polisi.pot.lastErrAt = now()
+                    notify("~r~[Radio] error: " .. tostring(errR))
                 end
             end
         elseif #AIM.list > 0 then
