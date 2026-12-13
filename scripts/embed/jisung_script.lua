@@ -7184,7 +7184,7 @@ local function createPolisi()
                  Di dalam menu: Atas/Bawah pindah, X pilih, Bulat kembali. Menu kontekstual: dekat warga = borgol,
                  dekat kendaraan = tilang, tidak ada siapa-siapa = cone razia / radio / backup. HP dimatikan saat ON DUTY.
         TODONG REALISTIS: warga ambient mengangkat tangan saat dibidik (tetap ada).
-        POLANTAS: tilang interaktif (sirine + D-pad KIRI menepikan, dekati kendaraan + X = panel tilang) dan
+        POLANTAS: tilang interaktif (dekati kendaraan yang berhenti + D-pad KANAN = panel tilang) dan
                   PANGGIL DEREK untuk kendaraan yang ditilang (lihat blok 'TILANG INTERAKTIF + DEREK').
         POLANTAS PATROLI RAYA: radar kecepatan otomatis + titik patroli + tilang ngebut (blok 'PATROLI JALAN RAYA').
         SWAT TAKTIS: PENYANDERAAN (negosiasi, bidik, bebaskan sandera) dan AKSI TERORIS (militan + jinakkan paket)
@@ -7739,8 +7739,8 @@ local function createPolisi()
         scanMs   = 120,    -- jeda cek bidikan
         maxDist  = 30.0,   -- jarak maksimal todong efektif (m)
         maxList  = 8,      -- jumlah warga maksimal yang ditahan sekaligus
-        pHands   = 0.65,   -- peluang angkat tangan
-        pCower   = 0.20,   -- peluang jongkok (sisanya kabur)
+        pHands   = 1.0,    -- peluang angkat tangan (1.0 = semua warga biasa selalu angkat tangan)
+        pCower   = 0.0,    -- peluang jongkok (sisanya kabur)
         list     = {},     -- { ped, mode, since, lastAim, expire }
         byPed    = {},
         pend     = nil,    -- target yang sedang dibidik tapi belum bereaksi
@@ -7750,6 +7750,9 @@ local function createPolisi()
         lastErrAt = 0,
     }
     local COP_TYPES = { [6] = true, [27] = true, [29] = true }   -- cop, swat, army
+    -- anggota gank (ped type 7-18) tidak ikut angkat tangan saat ditodong
+    local GANG_TYPES = {}
+    for i = 7, 18 do GANG_TYPES[i] = true end
     local function aimTarget(me)
         local pid = ncall("PLAYER_ID")
         if pid == nil then return nil end
@@ -7857,7 +7860,7 @@ local function createPolisi()
             elseif AIM.pend and AIM.pend.ped == tgt then
                 if t - AIM.pend.since >= AIM.holdMs then
                     AIM.pend = nil
-                    if aimEligible(tgt, me) then aimReact(tgt, me, t) end
+                    if aimEligible(tgt, me) and not GANG_TYPES[ncall("GET_PED_TYPE", tgt)] then aimReact(tgt, me, t) end
                 end
             else
                 AIM.pend = { ped = tgt, since = t }
@@ -8743,10 +8746,15 @@ local function createPolisi()
     do
         local T = { open = false, cur = 1, s = nil, esc = 1, timers = {}, tr = nil, busyUntil = 0, grabAt = 0 }
         Polisi.tm = T
-        T.DICTS = { "mp_arresting", "random@arrests", "anim@gangops@facility@servers@bodysearch@" }
+        T.DICTS = { "mp_arresting", "random@arrests", "anim@gangops@facility@servers@bodysearch@", "move_m@generic" }
+        -- POSISI TAHANAN SAAT DIPEGANG (relatif ke polisi, meter): side + = kanan polisi, fwd + = depan polisi.
+        -- Tahanan TIDAK mengikuti pakai AI: posisinya dikunci di sisi polisi tiap frame, gaya jalannya
+        -- mengikuti kecepatan polisi (diam / jalan / lari). Ubah angka ini kalau jaraknya kurang pas.
+        T.HOLD = { side = 0.70, fwd = 0.25 }
+        T.GAIT = { dict = "move_m@generic", walk = "walk", run = "run", runSpeed = 3.2, idleSpeed = 0.6 }
         T.NAMES = { "Budi Santoso", "Agus Prasetyo", "Rizky Maulana", "Dedi Kurniawan", "Joko Susilo",
                     "Andi Wijaya", "Hendra Saputra", "Yusuf Hidayat", "Rudi Hartono", "Bayu Nugroho" }
-        T.ESC = { { label = "P. Transport", veh = "policet",   crew = "s_m_y_cop_01" },
+        T.ESC = { { label = "Mobil Polisi", veh = "police",    crew = "s_m_y_cop_01" },
                   { label = "Ambulans",     veh = "ambulance", crew = "s_m_m_paramedic_01" } }
         T.WHITE, T.GREEN, T.ORANGE = { 255, 255, 255 }, { 90, 225, 110 }, { 255, 150, 40 }
         T.ITEMS = {
@@ -8757,7 +8765,7 @@ local function createPolisi()
             { id = "pat",      label = "Pat Down The Ped",              col = T.GREEN },
             { id = "breath",   label = "Breathalyzer Test",             col = T.GREEN },
             { id = "drug",     label = "Drug Swab Test",                col = T.GREEN },
-            { id = "escort",   label = "Request Escort: P. Transport",  col = T.WHITE, esc = 1 },
+            { id = "escort",   label = "Request Escort: Mobil Polisi",  col = T.WHITE, esc = 1 },
             { id = "escort",   label = "Request Escort: Ambulans",      col = T.WHITE, esc = 2 },
             { id = "release",  label = "Release Handcuff",              col = T.ORANGE },
         }
@@ -8774,6 +8782,66 @@ local function createPolisi()
         function T.cuffIdle(ped) T.play(ped, "mp_arresting", "idle", 49, -1) end
         function T.reset()
             T.open, T.s, T.timers, T.tr = false, nil, {}, nil
+        end
+
+        ---------------- PEGANG / GIRING TAHANAN ----------------
+        -- on = true : tahanan "dipegang" polisi (posisi dikunci di sisi kanan polisi, bukan mengikuti).
+        -- on = false: tahanan dilepas dari pegangan, berdiri diam dengan tangan terborgol.
+        function T.setGrab(s, me, on, silent)
+            if not exists(s.ped) then return end
+            s.grab, s.holdMode, s.holdAt = on and true or false, nil, 0
+            ncall("CLEAR_PED_TASKS", s.ped)
+            local who = s.name or "Tahanan"
+            if on then
+                s.kneel = false
+                for _, d in ipairs(T.DICTS) do ncall("REQUEST_ANIM_DICT", d) end
+                T.cuffIdle(s.ped)
+                if not silent then notify("~g~[Tahanan] " .. who .. " dipegang dan digiring. Buka menu lagi untuk melepas.") end
+            else
+                ncall("TASK_STAND_STILL", s.ped, -1)
+                T.cuffIdle(s.ped)
+                if not silent then notify("~y~[Tahanan] " .. who .. " dilepas dari pegangan.") end
+            end
+        end
+        -- dipanggil tiap frame untuk tahanan yang sedang dipegang
+        function T.holdOne(s, me, px, py, pz, t)
+            local p = s.ped
+            if not exists(p) then return end
+            local h = ncall("GET_ENTITY_HEADING", me)
+            h = (type(h) == "number") and h or 0.0
+            local r = math.rad(h)
+            local x = px + math.cos(r) * T.HOLD.side - math.sin(r) * T.HOLD.fwd
+            local y = py + math.sin(r) * T.HOLD.side + math.cos(r) * T.HOLD.fwd
+            ncall("SET_ENTITY_COORDS_NO_OFFSET", p, x, y, pz, false, false, false)
+            ncall("SET_ENTITY_HEADING", p, h)
+            local spd = ncall("GET_ENTITY_SPEED", me)
+            spd = (type(spd) == "number") and spd or 0.0
+            local mode = (spd < T.GAIT.idleSpeed) and "idle" or ((spd < T.GAIT.runSpeed) and "walk" or "run")
+            local gaitOk = truthy(ncall("HAS_ANIM_DICT_LOADED", T.GAIT.dict))
+            if mode ~= s.holdMode or (mode ~= "idle" and not gaitOk) then
+                s.holdMode = mode
+                ncall("CLEAR_PED_TASKS", p)
+                if mode ~= "idle" and gaitOk then
+                    ncall("TASK_PLAY_ANIM", p, T.GAIT.dict, T.GAIT[mode], 8.0, -8.0, -1, 1, 0.0, false, false, false)
+                end
+                T.cuffIdle(p)   -- tangan tetap di belakang (anim atas badan, jalan bareng anim kaki)
+                s.holdAt = t
+            elseif t - (s.holdAt or 0) > 1500 then
+                s.holdAt = t
+                if not truthy(ncall("IS_ENTITY_PLAYING_ANIM", p, "mp_arresting", "idle", 3)) then T.cuffIdle(p) end
+            end
+        end
+        -- semua tahanan yang sedang dipegang (dipanggil dari T.tick dan dari menu warga)
+        function T.holdAll(list, me, px, py, pz, t, inVeh)
+            for _, s in ipairs(list) do
+                if s.grab and not s.processed and exists(s.ped) and (s.st == nil or s.st == "cuffed") then
+                    if inVeh then
+                        T.setGrab(s, me, false, true)      -- polisi naik kendaraan -> tahanan dilepas
+                    else
+                        T.holdOne(s, me, px, py, pz, t)
+                    end
+                end
+            end
         end
 
         -- hitung tahanan yang belum diproses + cari yang terdekat (<= 3 m)
@@ -8818,22 +8886,10 @@ local function createPolisi()
                     else s.warrant = true; notify("~o~[Dispatch] " .. who .. ": residivis, pernah tersangkut kasus serupa.") end
                 end)
             elseif id == "grab" then
-                if not exists(s.ped) then return end
-                s.grab = not s.grab
-                ncall("CLEAR_PED_TASKS", s.ped)
-                if s.grab then
-                    s.kneel = false
-                    ncall("TASK_FOLLOW_TO_OFFSET_OF_ENTITY", s.ped, me, 0.0, -1.1, 0.0, 1.0, -1, 1.2, true)
-                    T.cuffIdle(s.ped)
-                    notify("~g~[Tahanan] " .. who .. " digiring. Buka menu lagi untuk melepas.")
-                else
-                    ncall("TASK_STAND_STILL", s.ped, -1)
-                    T.cuffIdle(s.ped)
-                    notify("~y~[Tahanan] " .. who .. " berhenti.")
-                end
+                T.setGrab(s, me, not s.grab)
             elseif id == "kneel" then
                 if not exists(s.ped) then return end
-                s.grab = false
+                s.grab, s.holdMode = false, nil
                 s.kneel = not s.kneel
                 ncall("CLEAR_PED_TASKS", s.ped)
                 if s.kneel then
@@ -8893,10 +8949,22 @@ local function createPolisi()
                 ph = (type(ph) == "number") and ph or 0.0
                 local sx, sy = offsetXY(px, py, ph + 90.0, 0.0, -110.0)
                 T.tr = { s = s, vh = vh, ch = ch, x = sx, y = sy, z = pz, h = ph, state = "load", at = t, label = e.label }
-                s.grab, s.kneel = false, false
+                if s.kneel then
+                    s.kneel = false
+                    ncall("CLEAR_PED_TASKS", s.ped)
+                    T.cuffIdle(s.ped)
+                end
                 T.open = false
-                notify("~b~[Patroli] Unit " .. e.label .. " diminta, menuju lokasimu.")
+                notify("~b~[Patroli] Unit " .. e.label .. " diminta, menuju lokasimu." .. (s.grab and " Tahanan tetap kamu pegang, giring ke mobil saat tiba." or ""))
             elseif id == "release" then
+                if s.ambient then
+                    local X = Polisi.ctx
+                    if X and X.free then X.free(s) end
+                    s.grab, s.processed = false, true
+                    T.open = false
+                    notify("~y~[Tahanan] " .. who .. " dilepas. Borgol dibuka.")
+                    return
+                end
                 if exists(s.ped) then
                     ncall("SET_ENABLE_HANDCUFFS", s.ped, false)
                     ncall("CLEAR_PED_TASKS", s.ped)
@@ -8904,7 +8972,7 @@ local function createPolisi()
                     ncall("TASK_WANDER_STANDARD", s.ped, 10.0, 10)
                 end
                 s.st, s.processed, s.grab, s.kneel = "dispersed", true, false, false
-                C.stats.arrested = math.max(0, C.stats.arrested - 1)
+                if C.stats then C.stats.arrested = math.max(0, (C.stats.arrested or 0) - 1) end
                 T.open = false
                 notify("~y~[Tahanan] " .. who .. " dilepas. Borgol dibuka.")
             end
@@ -8948,10 +9016,24 @@ local function createPolisi()
                     end
                     ncall("TASK_VEHICLE_TEMP_ACTION", R.drv, R.veh, 27, 10000)
                     ncall("SET_VEHICLE_SIREN", R.veh, false)
+                    if s.grab then
+                        R.state, R.leadAt = "lead", t
+                        notify("~b~[Patroli] Unit tiba. Giring tahanan ke pintu belakang mobil.")
+                    else
+                        ncall("CLEAR_PED_TASKS", s.ped)
+                        ncall("TASK_ENTER_VEHICLE", s.ped, R.veh, 15000, 1, 1.0, 1, 0)
+                        R.state, R.boardAt = "board", t
+                        notify("~b~[Patroli] Unit tiba. Tahanan dimasukkan ke kendaraan.")
+                    end
+                end
+            elseif R.state == "lead" then
+                -- polisi menggiring tahanan (masih dipegang) sampai dekat mobil, lalu tahanan dimasukkan
+                if (not s.grab) or distBetween(s.ped, R.veh) < 3.4 or t - R.leadAt > 60000 then
+                    T.setGrab(s, me, false, true)
                     ncall("CLEAR_PED_TASKS", s.ped)
                     ncall("TASK_ENTER_VEHICLE", s.ped, R.veh, 15000, 1, 1.0, 1, 0)
                     R.state, R.boardAt = "board", t
-                    notify("~b~[Patroli] Unit tiba. Tahanan dimasukkan ke kendaraan.")
+                    notify("~b~[Patroli] Tahanan dimasukkan ke kendaraan.")
                 end
             elseif R.state == "board" then
                 local inside = truthy(ncall("IS_PED_IN_VEHICLE", s.ped, R.veh, false))
@@ -8960,7 +9042,7 @@ local function createPolisi()
                         ncall("SET_PED_INTO_VEHICLE", s.ped, R.veh, 1)
                         if not truthy(ncall("IS_PED_IN_VEHICLE", s.ped, R.veh, false)) then hideEntity(s.ped) end
                     end
-                    s.processed, s.transported = true, true
+                    s.processed, s.transported, s.grab = true, true, false
                     ncall("TASK_VEHICLE_DRIVE_WANDER", R.drv, R.veh, 22.0, 786603)
                     ncall("SET_PED_KEEP_TASK", R.drv, true)
                     notify("~g~[Patroli] " .. (s.name or "Tahanan") .. " dibawa unit " .. R.label .. ".")
@@ -9020,18 +9102,9 @@ local function createPolisi()
                 if t >= tm.at then table.remove(T.timers, i); pcall(tm.fn) end
             end
             T.trTick(me, px, py, pz, t)
-            -- jaga tahanan yang sedang digiring
-            if t >= T.grabAt then
-                T.grabAt = t + 1500
-                for _, s in ipairs(C.sus) do
-                    if s.grab and s.st == "cuffed" and not s.processed and exists(s.ped) then
-                        if distToPoint(s.ped, px, py, pz) > 4.0 then
-                            ncall("TASK_FOLLOW_TO_OFFSET_OF_ENTITY", s.ped, me, 0.0, -1.1, 0.0, 1.0, -1, 1.2, true)
-                        end
-                        if not truthy(ncall("IS_ENTITY_PLAYING_ANIM", s.ped, "mp_arresting", "idle", 3)) then T.cuffIdle(s.ped) end
-                    end
-                end
-            end
+            -- tahanan yang sedang dipegang: posisi dikunci di sisi polisi (bukan mengikuti)
+            T.doneFrame = Polisi.im and Polisi.im.frame
+            T.holdAll(C.sus, me, px, py, pz, t, truthy(ncall("IS_PED_IN_ANY_VEHICLE", me, false)))
             if not T.open then
                 if near then
                     Polisi.im.add("tahanan", 12, "Menu tahanan", function() T.openFor(near) end)
@@ -9814,8 +9887,7 @@ local function createPolisi()
     -- Dipasang sebagai closure terpisah (bukan local baru) karena batas 200 local createPolisi sudah mepet.
     --
     -- MENEPIKAN (di dalam kendaraan, SIRINE NYALA):
-    --   Ada kendaraan warga di depan (<= 45 m) -> D-pad KIRI = perintahkan menepi (sein menyala, berhenti di tepi
-    --   kanan). Sebagian kecil pengemudi nekat kabur -> kejar; setelah beberapa detik mereka berhenti sendiri.
+    --   (FITUR PERINTAHKAN MENEPI SUDAH DIHAPUS. findPullTarget tetap dipakai radio dispatch untuk pengejaran.)
     -- MENILANG (jalan kaki):
     --   Dekati kendaraan yang berhenti (yang sudah menepi, kena lampu merah, atau parkir) -> X = buka panel:
     --     Langgar  : jenis pelanggaran + denda (kiri/kanan)
@@ -10022,24 +10094,6 @@ local function createPolisi()
                 end
             end
             return best
-        end
-
-        function T.pullOver(c)
-            local v, drv = c.veh, c.drv
-            local x, y, z = getCoords(v)
-            if not x then return end
-            local h = math.rad(headingOf(v))
-            local tx = x + (-math.sin(h)) * CFG.pullAhead + math.cos(h) * CFG.pullSide
-            local ty = y + math.cos(h) * CFG.pullAhead + math.sin(h) * CFG.pullSide
-            local model = ncall("GET_ENTITY_MODEL", v)
-            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", drv, true)
-            ncall("SET_VEHICLE_INDICATOR_LIGHTS", v, 0, true)
-            ncall("TASK_VEHICLE_DRIVE_TO_COORD", drv, v, tx, ty, z, 8.0, 0, model, 786603, 4.0, 1.0)
-            ncall("SET_PED_KEEP_TASK", drv, true)
-            local P = { veh = v, drv = drv, tx = tx, ty = ty, tz = z, at = now(), phase = "pull", plate = c.plate }
-            if math.random() < CFG.flee then P.fleeAt = now() + math.random(1500, 3500) end
-            T.pulled[v] = P
-            notify("~b~[Tilang] " .. c.plate .. " diperintahkan menepi.")
         end
 
         function T.halt(P, t)
@@ -10511,7 +10565,7 @@ local function createPolisi()
             if not px then return end
             if not T.live then
                 T.live = true
-                notify("~b~[Polantas] Tilang aktif: sirine nyala lalu D-pad Kanan buka menu (X = menepikan); dekati kendaraan + D-pad Kanan = menu tilang/derek.")
+                notify("~b~[Polantas] Tilang aktif: dekati kendaraan yang berhenti lalu D-pad Kanan = menu tilang/derek.")
             end
             T.towTick(t, me)
             T.pulledTick(t, me)
@@ -10523,24 +10577,7 @@ local function createPolisi()
 
             local pveh = vehOf(me)
             if pveh then
-                T.cand = nil
-                if truthy(ncall("IS_VEHICLE_SIREN_ON", pveh)) then
-                    if t >= T.nextScanAt then
-                        T.nextScanAt = t + CFG.scanMs
-                        T.pullCand = T.findPullTarget(pveh, px, py, pz)
-                    end
-                    local c = T.pullCand
-                    if c and exists(c.veh) and driverOf(c.veh) == c.drv then
-                        Polisi.im.add("menepi", 13, "Perintahkan menepi: " .. c.plate, function()
-                            T.pullCand = nil
-                            T.pullOver(c)
-                        end)
-                    else
-                        T.pullCand = nil
-                    end
-                else
-                    T.pullCand = nil
-                end
+                T.cand, T.pullCand = nil, nil
                 return
             end
 
@@ -11873,8 +11910,7 @@ local function createPolisi()
     --
     -- POLANTAS - PATROLI JALAN RAYA (di dalam kendaraan, tanpa panggilan aktif):
     --   * RADAR KECEPATAN otomatis: kendaraan warga di depan (<= 70 m) diukur km/jam. Panel radar di kiri layar.
-    --     Lewat batas (80 km/j + toleransi 15) -> panel MERAH + notifikasi plat & kecepatan.
-    --   * Pelanggar radar otomatis jadi target D-pad KIRI (sirine nyala) milik sistem tilang -> menepi / kabur.
+    --     Lewat batas (80 km/j + toleransi 15) -> panel MERAH (tanpa notifikasi).
     --   * Di panel tilang (jalan kaki, dekati kendaraan + X) muncul pelanggaran pertama "Ngebut NNN km/j";
     --     denda mengikuti selisih kecepatan ($300 / $500 / $800). Komisi tetap dari sistem tilang.
     --   * TARGET SHIFT: tiap 5 tilang ngebut -> bonus $1.500.
@@ -12051,8 +12087,6 @@ local function createPolisi()
             if best.over and not HW.flagged[best.veh] then
                 HW.flagged[best.veh] = { kmh = best.kmh, plate = best.plate, at = t }
                 HW.stats.flag = HW.stats.flag + 1
-                notify("~r~[Radar] " .. best.plate .. " " .. best.kmh .. " km/j (batas " .. HW.limit .. "). Sirine lalu D-pad KANAN = menepikan.")
-                ncall("PLAY_SOUND_FRONTEND", -1, "TIMER_STOP", "HUD_MINI_GAME_SOUNDSET", true)
             elseif best.over then
                 local f = HW.flagged[best.veh]
                 if best.kmh > f.kmh then f.kmh = best.kmh end   -- catat kecepatan tertinggi
@@ -12067,7 +12101,7 @@ local function createPolisi()
             if L and exists(L.veh) then
                 drawTextC(L.plate .. "   " .. L.kmh .. " km/j", 0.105, 0.385, 0.36,
                     red and 255 or 120, red and 70 or 255, red and 70 or 120, 240)
-                drawTextC(red and "PELANGGAR - sirine + D-pad KANAN" or ("Batas " .. HW.limit .. " km/j"),
+                drawTextC(red and "PELANGGAR" or ("Batas " .. HW.limit .. " km/j"),
                     0.105, 0.408, 0.28, 255, 255, 255, 220)
             else
                 drawTextC("Siaga  -  batas " .. HW.limit .. " km/j", 0.105, 0.388, 0.30, 200, 200, 200, 220)
@@ -12946,8 +12980,8 @@ local function createPolisi()
                 ncall("TASK_PLAY_ANIM", me, X.DICT, "a_uncuff", 8.0, -8.0, 2200, 0, 0.0, false, false, false)
             end
             if #X.cuffed >= 6 then table.remove(X.cuffed, 1) end
-            X.cuffed[#X.cuffed + 1] = { ped = p, grab = false }
-            notify("~g~[Polisi] Warga diborgol. D-pad KANAN buka menu: giring / lepas borgol.")
+            X.cuffed[#X.cuffed + 1] = { ped = p, grab = false, ambient = true }
+            notify("~g~[Polisi] Warga diborgol. Dekati, D-pad KANAN buka menu tahanan (cek, geledah, tes, giring, escort).")
         end
         function X.free(s2)
             local p = s2.ped
@@ -12964,17 +12998,8 @@ local function createPolisi()
             end
         end
         function X.toggleGrab(s2, me)
-            if not exists(s2.ped) then return end
-            s2.grab = not s2.grab
-            ncall("CLEAR_PED_TASKS", s2.ped)
-            if s2.grab then
-                ncall("TASK_FOLLOW_TO_OFFSET_OF_ENTITY", s2.ped, me, 0.0, -1.1, 0.0, 1.0, -1, 1.2, true)
-                notify("~g~[Polisi] Tahanan digiring. Buka menu lagi untuk berhenti.")
-            else
-                ncall("TASK_STAND_STILL", s2.ped, -1)
-                notify("~y~[Polisi] Tahanan berhenti.")
-            end
-            X.cuffIdle(s2.ped)
+            local TM = Polisi.tm
+            if TM and TM.setGrab then TM.setGrab(s2, me, not s2.grab) end
         end
 
         ---------------- TICK ----------------
@@ -12993,17 +13018,25 @@ local function createPolisi()
             for i = #X.cuffed, 1, -1 do
                 local s2 = X.cuffed[i]
                 if (not exists(s2.ped)) or truthy(ncall("IS_PED_DEAD_OR_DYING", s2.ped, true))
-                   or distToPoint(s2.ped, px, py, pz) > 250.0 then
+                   or s2.processed or distToPoint(s2.ped, px, py, pz) > 250.0 then
                     table.remove(X.cuffed, i)
                 end
+            end
+            -- menu tahanan lengkap (Polisi.tm) juga melayani warga yang diborgol di luar panggilan
+            local TM = Polisi.tm
+            if TM then
+                if TM.doneFrame ~= (Polisi.im and Polisi.im.frame) then
+                    TM.tick(me, px, py, pz, t, nil)
+                end
+                TM.holdAll(X.cuffed, me, px, py, pz, t, inVeh)
             end
             if t >= X.upkeepAt then
                 X.upkeepAt = t + 1500
                 for _, s2 in ipairs(X.cuffed) do
-                    if s2.grab and distToPoint(s2.ped, px, py, pz) > 4.0 then
-                        ncall("TASK_FOLLOW_TO_OFFSET_OF_ENTITY", s2.ped, me, 0.0, -1.1, 0.0, 1.0, -1, 1.2, true)
+                    if (not s2.grab) and exists(s2.ped)
+                       and not truthy(ncall("IS_ENTITY_PLAYING_ANIM", s2.ped, X.DICT, "idle", 3)) then
+                        X.cuffIdle(s2.ped)
                     end
-                    if not truthy(ncall("IS_ENTITY_PLAYING_ANIM", s2.ped, X.DICT, "idle", 3)) then X.cuffIdle(s2.ped) end
                 end
             end
             if inVeh then return end
@@ -13015,8 +13048,13 @@ local function createPolisi()
                 if d <= nd then nearC, nd = s2, d end
             end
             if nearC then
-                Polisi.im.add("nm_grab", 17, nearC.grab and "Hentikan giring tahanan" or "Giring tahanan", function() X.toggleGrab(nearC, me) end)
-                Polisi.im.add("nm_free", 18, "Lepas borgol tahanan", function() X.free(nearC) notify("~y~[Polisi] Borgol dilepas.") end)
+                local already = false
+                for _, it in ipairs(Polisi.im.items) do
+                    if it.id == "tahanan" then already = true break end
+                end
+                if TM and not TM.open and not already then
+                    Polisi.im.add("tahanan", 12, "Menu tahanan", function() TM.openFor(nearC) end)
+                end
             else
                 X.scan(me, px, py, pz, t)
                 local p = X.cand
@@ -13046,6 +13084,7 @@ local function createPolisi()
         function X.reset()
             X.queue = {}
             X.coneClear()
+            if Polisi.tm and Polisi.tm.reset then pcall(Polisi.tm.reset) end
             for i = #X.cuffed, 1, -1 do X.free(X.cuffed[i]) end
             X.cuffed, X.cand, X.told = {}, nil, false
         end
@@ -13061,7 +13100,7 @@ local function createPolisi()
     --   prio < 40 = aksi kontekstual (petunjuk tombol ditampilkan); >= 40 = aksi umum.
     ----------------------------------------------------------------
     Polisi.im = (function()
-        local IM = { items = {}, open = false, cur = 1, curId = nil, busy = false, tip = nil }
+        local IM = { items = {}, open = false, cur = 1, curId = nil, busy = false, tip = nil, frame = 0 }
 
         local function subMenuOpen()
             return (state.menuOpen
@@ -13093,6 +13132,7 @@ local function createPolisi()
         end
         function IM.hint(text) IM.tip = text end
         function IM.begin()
+            IM.frame = IM.frame + 1
             IM.items, IM.tip = {}, nil
             IM.busy = subMenuOpen()   -- tombol yang menutup sub-menu tidak boleh membuka menu ini lagi
         end
