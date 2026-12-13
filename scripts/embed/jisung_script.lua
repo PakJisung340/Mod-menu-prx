@@ -66,6 +66,21 @@ function PolisiNearest(ncall, listNative, me, maxDist, accept)
     return best
 end
 
+-- titik jalan terdekat + arahnya, digeser ke lajur kanan (supaya mobil tidak spawn di tengah/luar jalan)
+function PolisiRoad(ncall, x, y, z)
+    if not (native and native.alloc) then return nil end
+    PolisiRoadPos = PolisiRoadPos or native.alloc(24)
+    PolisiRoadHead = PolisiRoadHead or native.alloc(8)
+    if not ncall("GET_CLOSEST_VEHICLE_NODE_WITH_HEADING", x, y, z, PolisiRoadPos, PolisiRoadHead, 1, 3.0, 0) then return nil end
+    local nx = native.peek(PolisiRoadPos, "f32", 0)
+    local ny = native.peek(PolisiRoadPos, "f32", 8)
+    local nz = native.peek(PolisiRoadPos, "f32", 16)
+    local h = native.peek(PolisiRoadHead, "f32", 0)
+    if nx == 0.0 and ny == 0.0 then return nil end
+    local r = math.rad(h)
+    return nx + math.cos(r) * 2.5, ny + math.sin(r) * 2.5, nz, h
+end
+
 local RawNative = _G.Native -- tabel native asli dari natives.lua (bisa nil)
 ----------------------------------------------------------------------
 -- HELPER DASAR HUB (dipakai hub sendiri -- TIDAK lewat proxy input)
@@ -8030,6 +8045,19 @@ local function createPolisi()
           cuffText = "Terbitkan surat tilang", cuffMsg = "~g~[Patroli] Surat tilang diterbitkan.", divs = { polantas = true } },
         { id = "laka",    kind = "crash",    weight = 8,  code = 2, title = "Kecelakaan Lalu Lintas", locs = LOC_ROAD, trouble = 0.15,
           prompt = "Periksa & atur lokasi", okMsg = "~g~[Patroli] Para pihak berdamai, lokasi diamankan.", divs = { polantas = true } },
+        -- tambahan
+        { id = "curanmor", kind = "vehicle", weight = 5, code = 3, title = "Pencurian Motor", locs = LOC_ROAD, reckless = true, flee = 0.85,
+          vehPool = { "bati", "pcj", "sanchez", "faggio" }, divs = { patroli = true, polantas = true } },
+        { id = "tabraklari", kind = "vehicle", weight = 5, code = 3, title = "Tabrak Lari", locs = LOC_ROAD, reckless = true, flee = 0.60,
+          divs = { patroli = true, polantas = true, sheriff = true } },
+        { id = "truk",    kind = "vehicle",  weight = 4,  code = 2, title = "Truk Oleng di Jalan", locs = LOC_ROAD, drunk = true, flee = 0.05,
+          vehPool = { "mule", "benson", "pounder" }, divs = { polantas = true, sheriff = true } },
+        { id = "maling",  kind = "holdup",   weight = 6,  code = 2, title = "Pembobolan Rumah", locs = LOC_HOUSE, count = 2, fFight = 0.15, fFlee = 0.65,
+          divs = { patroli = true, sheriff = true } },
+        { id = "sajam",   kind = "holdup",   weight = 5,  code = 3, title = "Orang Membawa Senjata Tajam", locs = LOC_STREET, count = 1,
+          weapon = "WEAPON_KNIFE", fFight = 0.40, fFlee = 0.30, divs = { patroli = true, sheriff = true } },
+        { id = "kelahi",  kind = "noise",    weight = 6,  code = 2, title = "Perkelahian Warga", locs = LOC_STREET, trouble = 0.35,
+          prompt = "Lerai warga", okMsg = "~g~[Patroli] Warga dilerai, situasi aman.", divs = { patroli = true, sheriff = true } },
     }
 
     local function hideEntity(e)
@@ -8353,8 +8381,10 @@ local function createPolisi()
             for i = 1, nv do
                 local vname = (need.vehs and need.vehs[i]) or need.veh
                 local vh = hashOf(vname)
-                local vx, vy = offsetXY(x, y, h, 0.0, -(i - 1) * 9.0)
-                local v = vh and ncall("CREATE_VEHICLE", vh, vx, vy, z + 1.0, h, false, false, false)
+                local rx, ry, rz, rh = PolisiRoad(ncall, x, y, z)
+                if not rx then rx, ry, rz, rh = x, y, z, h end
+                local vx, vy = offsetXY(rx, ry, rh, 0.0, -(i - 1) * 9.0)
+                local v = vh and ncall("CREATE_VEHICLE", vh, vx, vy, rz + 0.5, rh, false, false, false)
                 if type(v) ~= "number" or v == 0 then
                     if i == 1 then return false end
                     break
@@ -8363,6 +8393,7 @@ local function createPolisi()
                 track(v)
                 ncall("SET_VEHICLE_ON_GROUND_PROPERLY", v)
                 if Polisi.pot and Polisi.pot.paint then pcall(Polisi.pot.paint, v, def, i) end
+                ncall("SET_VEHICLE_ENGINE_ON", v, true, true, false)
                 local d = ncall("CREATE_PED_INSIDE_VEHICLE", v, 26, hashOf(need.peds[i]), -1, false, false)
                 if type(d) ~= "number" or d == 0 then
                     if i == 1 then return false end
@@ -8372,7 +8403,10 @@ local function createPolisi()
                 track(d)
                 ncall("SET_PED_FLEE_ATTRIBUTES", d, 0, false)
                 ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", d, true)
-                local s = addSuspect(d, { veh = v, stopped = false, runAt = 0 })
+                ncall("SET_VEHICLE_FORWARD_SPEED", v, 14.0)
+                local s = addSuspect(d, { veh = v, stopped = false, runAt = 0, born = now(), driveAt = now() + 5000,
+                    cruise = def.drunk and 17.0 or (def.reckless and 30.0 or 22.0),
+                    style = (def.reckless and not def.drunk) and 786468 or 786603 })
                 s.diehard = false
                 if def.drunk then
                     ncall("SET_PED_IS_DRUNK", d, true)
@@ -8695,6 +8729,21 @@ local function createPolisi()
                     local veh = s.veh
                     if s.st == "active" and exists(veh) then
                         if not s.stopped then
+                            -- blip panggilan mengikuti mobil tersangka
+                            if t >= (C.blipAt or 0) then
+                                C.blipAt = t + 1000
+                                local bx, by, bz = ncall("GET_ENTITY_COORDS", veh, true)
+                                if bx then showCallBlip(bx, by, bz, 1, "Tersangka: " .. def.title, false) end
+                            end
+                            -- mobil diam sendiri (belum diperintah berhenti) -> suruh jalan lagi
+                            if t >= (s.driveAt or 0) then
+                                s.driveAt = t + 3000
+                                if (tonumber(ncall("GET_ENTITY_SPEED", veh)) or 99.0) < 2.0 then
+                                    ncall("TASK_VEHICLE_DRIVE_WANDER", p, veh, s.fleeing and 50.0 or s.cruise,
+                                        s.fleeing and 1074528293 or s.style)
+                                    ncall("SET_PED_KEEP_TASK", p, true)
+                                end
+                            end
                             -- siren menyala di dekat mobil tersangka
                             if not s.fleeing and (sirenOn or s.forceReact) and distBetween(me, veh) < 28.0 then
                                 if C.sirenSince == 0 then C.sirenSince = t end
@@ -8719,7 +8768,7 @@ local function createPolisi()
                                 C.sirenSince = 0
                             end
                             -- mobil kabur yang macet / berhenti -> tersangka keluar
-                            if s.fleeing then
+                            if s.fleeing and t - (s.born or 0) > 20000 then
                                 local spd = tonumber(ncall("GET_ENTITY_SPEED", veh)) or 99.0
                                 if spd < 1.5 then
                                     s.slowSince = s.slowSince or t
