@@ -34,6 +34,38 @@
       bilyar, memancing, dsb.
     - Semua pengaturan tombol ada di tabel HUB (dekat bagian bawah).
 --]]
+-- cari ped/kendaraan terdekat lewat daftar "nearby" milik ped pemain
+-- (cadangan untuk GET_CLOSEST_PED / GET_CLOSEST_VEHICLE yang sering tidak menemukan apa-apa)
+function PolisiNearest(ncall, listNative, me, maxDist, accept)
+    if not (native and native.alloc) then return nil end
+    local MAX = 16
+    PolisiNearBuf = PolisiNearBuf or native.alloc((MAX * 2 + 2) * 4)
+    local buf = PolisiNearBuf
+    native.poke(buf, "i32", MAX, 0)
+    for i = 0, MAX - 1 do native.poke(buf, "i32", 0, 8 + i * 8) end
+    local n
+    if listNative == "GET_PED_NEARBY_PEDS" then
+        n = ncall(listNative, me, buf, -1)
+    else
+        n = ncall(listNative, me, buf)
+    end
+    n = math.min(tonumber(n) or 0, MAX)
+    local mx, my, mz = ncall("GET_ENTITY_COORDS", me, true)
+    if not mx then return nil end
+    local best, bd = nil, maxDist
+    for i = 0, n - 1 do
+        local e = native.peek(buf, "i32", 8 + i * 8)
+        if e ~= 0 and e ~= me then
+            local x, y, z = ncall("GET_ENTITY_COORDS", e, true)
+            if x then
+                local d = math.sqrt((x - mx) ^ 2 + (y - my) ^ 2 + (z - mz) ^ 2)
+                if d <= bd and accept(e) then best, bd = e, d end
+            end
+        end
+    end
+    return best
+end
+
 local RawNative = _G.Native -- tabel native asli dari natives.lua (bisa nil)
 ----------------------------------------------------------------------
 -- HELPER DASAR HUB (dipakai hub sendiri -- TIDAK lewat proxy input)
@@ -7810,14 +7842,7 @@ local function createPolisi()
         if log then log("[todong] mulai reaksi ped=" .. tostring(target)) end
         local inVeh = truthy(ncall("IS_PED_IN_ANY_VEHICLE", target, false))
         if inVeh then
-            -- pengemudi ditodong: injak rem & berhenti (penumpang dibiarkan)
-            local veh = ncall("GET_VEHICLE_PED_IS_IN", target, false)
-            if veh and veh ~= 0 and ncall("GET_PED_IN_VEHICLE_SEAT", veh, -1) == target then
-                ncall("TASK_VEHICLE_TEMP_ACTION", target, veh, 27, 9000)
-                e.mode, e.expire = "car", t + 12000
-            else
-                return
-            end
+            return   -- ped di dalam kendaraan tidak diberi task apa pun (dicurigai bikin crash)
         else
             local r = math.random()
             ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", target, true)
@@ -9940,7 +9965,7 @@ local function createPolisi()
         local CFG = {
             divs        = { polantas = true },   -- divisi yang boleh memakai fitur ini
             scanMs      = 250,                   -- jeda cari target
-            talkDist    = 3.8,                   -- jarak ke kendaraan supaya bisa X (jalan kaki)
+            talkDist    = 5.0,                   -- jarak ke kendaraan supaya bisa X (jalan kaki)
             pullDist    = 45.0,                  -- jarak maksimal perintah menepi
             pullCone    = 0.80,                  -- kendaraan harus di depan (cos sudut)
             pullAhead   = 26.0,                  -- titik berhenti: sekian m di depan kendaraan target
@@ -10622,6 +10647,10 @@ local function createPolisi()
                 local v = ncall("GET_CLOSEST_VEHICLE", px, py, pz, CFG.talkDist + 1.5, 0, 70)
                 if ambientVeh(v) and distBetween(me, v) <= CFG.talkDist and speedOf(v) <= 1.0 then
                     T.cand = v
+                else
+                    T.cand = PolisiNearest(ncall, "GET_PED_NEARBY_VEHICLES", me, CFG.talkDist, function(h)
+                        return ambientVeh(h) and speedOf(h) <= 1.0
+                    end)
                 end
             end
             local cv = T.cand
@@ -12986,19 +13015,15 @@ local function createPolisi()
             if t < X.scanAt then return end
             X.scanAt = t + 300
             X.cand = nil
-            if not (native and native.alloc) then return end
-            X.buf = X.buf or native.alloc(8)
-            native.poke(X.buf, "i32", 0)
-            local ok = ncall("GET_CLOSEST_PED", px, py, pz, X.RADIUS + 0.1, true, true, X.buf, true, true, -1)
-            if not truthy(ok) then return end
-            local p = native.peek(X.buf, "i32")
-            if type(p) ~= "number" or p == 0 then return end
-            if distToPoint(p, px, py, pz) > X.RADIUS then return end
-            if truthy(ncall("IS_PED_IN_ANY_VEHICLE", p, false)) then return end
-            if not aimEligible(p, me) then return end        -- warga acak, bukan polisi / misi / pemain
-            for _, s2 in ipairs(X.cuffed) do
-                if s2.ped == p then return end                -- sudah diborgol (ditangani menu tahanan)
-            end
+            local p = PolisiNearest(ncall, "GET_PED_NEARBY_PEDS", me, X.RADIUS, function(h)
+                if truthy(ncall("IS_PED_IN_ANY_VEHICLE", h, false)) then return false end
+                if not aimEligible(h, me) then return false end   -- warga acak, bukan polisi / misi / pemain
+                for _, s2 in ipairs(X.cuffed) do
+                    if s2.ped == h then return false end          -- sudah diborgol (ditangani menu tahanan)
+                end
+                return true
+            end)
+            if not p then return end
             X.cand = p
             ncall("REQUEST_ANIM_DICT", X.DICT)
         end
