@@ -7278,10 +7278,10 @@ local function createPolisi()
     local POLICE_MODELS = {
         { name = "s_m_y_cop_01",     label = "Sabhara - Patroli",     div = "patroli"  },
         { name = "s_m_y_hwaycop_01", label = "Polantas - Jalan Raya", div = "polantas" },
-        { name = "s_m_y_sheriff_01", label = "Sheriff - Pedesaan",    div = "sheriff"  },
+        { name = "s_m_y_sheriff_01", label = "Bhabinkamtibmas",    div = "Bhabinkamtibmas"  },
         { name = "s_f_y_cop_01",     label = "Sabhara Wanita",        div = "patroli"  },
-        { name = "s_m_y_swat_01",    label = "SWAT / NOOSE - Taktis", div = "swat", noRandom = true },
-        { name = "s_m_m_fibsec_01",  label = "FIB - Agen Federal",    div = "fib",  noRandom = true },
+        { name = "s_m_y_swat_01",    label = "Brimob", div = "swat", noRandom = true },
+        { name = "s_m_m_fibsec_01",  label = "Intel",    div = "fib",  noRandom = true },
     }
     -- Perlengkapan ON DUTY
     local DUTY_WEAPONS = {
@@ -7736,6 +7736,8 @@ local function createPolisi()
     local AIM = {
         holdMs   = 350,    -- bidikan harus tertahan segini lama sebelum warga bereaksi
         graceMs  = 3500,   -- bidikan lepas segini lama -> warga menurunkan tangan
+        handsGraceMs = 30000, -- warga yang angkat tangan tetap angkat tangan selama polisi dalam jarak handsNear
+        handsNear = 8.0,   -- (m) jarak polisi supaya warga tetap angkat tangan setelah bidikan dilepas
         scanMs   = 120,    -- jeda cek bidikan
         maxDist  = 30.0,   -- jarak maksimal todong efektif (m)
         maxList  = 8,      -- jumlah warga maksimal yang ditahan sekaligus
@@ -7838,7 +7840,7 @@ local function createPolisi()
         AIM.byPed[target] = e
         if t - AIM.lastMsgAt > 4000 then
             AIM.lastMsgAt = t
-            if e.mode == "hands" then notify("~g~[Todong] Warga mengangkat tangan.")
+            if e.mode == "hands" then notify("~g~[Todong] Warga mengangkat tangan. Dekati, D-pad KANAN = borgol / interogasi.")
             elseif e.mode == "cower" then notify("~y~[Todong] Warga jongkok ketakutan.")
             elseif e.mode == "car" then notify("~g~[Todong] Pengemudi menepi dan berhenti.")
             else notify("~o~[Todong] Warga kabur ketakutan.") end
@@ -7868,11 +7870,16 @@ local function createPolisi()
         else
             AIM.pend = nil
         end
+        local mx, my, mz = getCoords(me)
         for i = #AIM.list, 1, -1 do
             local e = AIM.list[i]
             local gone = not exists(e.ped) or truthy(ncall("IS_PED_DEAD_OR_DYING", e.ped, true))
+            local grace = AIM.graceMs
+            if (not gone) and e.mode == "hands" and mx and distToPoint(e.ped, mx, my, mz) <= AIM.handsNear then
+                grace = AIM.handsGraceMs      -- masih dekat polisi: tetap angkat tangan supaya bisa diborgol / diinterogasi
+            end
             if gone or (e.expire and t >= e.expire)
-                or (not e.expire and t - e.lastAim > AIM.graceMs) then
+                or (not e.expire and t - e.lastAim > grace) then
                 table.remove(AIM.list, i)
                 aimRelease(e)
             end
@@ -9375,6 +9382,7 @@ local function createPolisi()
             f = { "Rina", "Sari", "Dewi", "Putri", "Maya" },
         }
         local PARTNER_OPT = { [0] = "Tanpa partner", [1] = "Partner Pria", [2] = "Partner Wanita" }
+        X.DIVS, X.PARTNER_OPT = DIVS, PARTNER_OPT
         local LINES = {
             accept  = { "Siap, kita meluncur ke TKP.", "10-4, ayo berangkat.", "Oke, aku cek rute. Gas!" },
             decline = { "Oke, kita lewati.", "Biar unit lain yang ambil." },
@@ -12972,6 +12980,7 @@ local function createPolisi()
         end
         function X.cuff(p, me)
             if not exists(p) then return end
+            X.aimDetach(p)
             ncall("CLEAR_PED_TASKS_IMMEDIATELY", p)
             ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", p, true)
             ncall("SET_ENABLE_HANDCUFFS", p, true)
@@ -13000,6 +13009,43 @@ local function createPolisi()
         function X.toggleGrab(s2, me)
             local TM = Polisi.tm
             if TM and TM.setGrab then TM.setGrab(s2, me, not s2.grab) end
+        end
+
+        ---------------- WARGA ANGKAT TANGAN (hasil todong): borgol / interogasi ----------------
+        function X.handsTarget(px, py, pz)
+            local best, bd = nil, 3.5
+            for _, e in ipairs(AIM.list) do
+                if e.mode == "hands" and exists(e.ped) and not truthy(ncall("IS_PED_DEAD_OR_DYING", e.ped, true)) then
+                    local d = distToPoint(e.ped, px, py, pz)
+                    if d <= bd then best, bd = e, d end
+                end
+            end
+            return best
+        end
+        -- keluarkan warga dari daftar todong TANPA membuatnya jalan lagi (dipakai sebelum diborgol)
+        function X.aimDetach(p)
+            AIM.byPed[p] = nil
+            for i = #AIM.list, 1, -1 do
+                if AIM.list[i].ped == p then table.remove(AIM.list, i) end
+            end
+        end
+        function X.interrogate(e)
+            local TM = Polisi.tm
+            if not e.name then
+                e.name = (TM and TM.NAMES and TM.NAMES[math.random(#TM.NAMES)]) or "Warga"
+            end
+            e.asked = (e.asked or 0) + 1
+            local a = (TM and TM.ANSWERS and TM.ANSWERS[math.random(#TM.ANSWERS)]) or "Saya tidak tahu apa-apa, Pak."
+            notify("~y~[Tanya] " .. e.name .. ": " .. a)
+            if e.asked >= 2 and math.random() < 0.3 then notify("~o~[Tanya] " .. e.name .. " tampak gugup dan menghindari tatapan.") end
+            e.lastAim = now()      -- perpanjang waktu angkat tangan
+        end
+        function X.dismiss(e)
+            for i = #AIM.list, 1, -1 do
+                if AIM.list[i] == e then table.remove(AIM.list, i) end
+            end
+            aimRelease(e)
+            notify("~y~[Polisi] " .. (e.name or "Warga") .. " dipersilakan pergi.")
         end
 
         ---------------- TICK ----------------
@@ -13056,10 +13102,18 @@ local function createPolisi()
                     Polisi.im.add("tahanan", 12, "Menu tahanan", function() TM.openFor(nearC) end)
                 end
             else
-                X.scan(me, px, py, pz, t)
-                local p = X.cand
-                if p and exists(p) then
-                    Polisi.im.add("nm_cuff", 15, "Borgol warga", function() X.cuff(p, me) end)
+                local he = X.handsTarget(px, py, pz)
+                if he then
+                    local hp = he.ped
+                    Polisi.im.add("nm_cuff", 15, "Borgol warga", function() X.cuff(hp, me) end)
+                    Polisi.im.add("nm_ask", 16, "Interogasi warga", function() X.interrogate(he) end)
+                    Polisi.im.add("nm_go", 17, "Izinkan pergi", function() X.dismiss(he) end)
+                else
+                    X.scan(me, px, py, pz, t)
+                    local p = X.cand
+                    if p and exists(p) then
+                        Polisi.im.add("nm_cuff", 15, "Borgol warga", function() X.cuff(p, me) end)
+                    end
                 end
             end
 
@@ -13106,6 +13160,7 @@ local function createPolisi()
             return (state.menuOpen
                 or (Polisi.pot and Polisi.pot.menu)
                 or (Polisi.tm and Polisi.tm.open)
+                or (Polisi.st and Polisi.st.open)
                 or (Polisi.tl and Polisi.tl.busy and Polisi.tl.busy())
                 or (Polisi.ext and Polisi.ext.menu)) and true or false
         end
@@ -13201,6 +13256,220 @@ local function createPolisi()
         return IM
     end)()
 
+
+    ----------------------------------------------------------------
+    -- MENU STASIUN POLISI (lokasi duty / loker)  -> Polisi.st
+    --   Gaya LSPDFR, bahasa Indonesia. D-pad KANAN di marker duty membuka menu.
+    --   Atas/Bawah = pindah | Kiri/Kanan = ganti pilihan | X = pilih | Bulat = kembali
+    --   Halaman: UTAMA (Loker / Garasi / Mulai-Selesai Dinas), LOKER (divisi, seragam, konfirmasi),
+    --            GARASI (kendaraan, partner, pilih & lanjut; hanya saat ON DUTY).
+    ----------------------------------------------------------------
+    do
+        local ST = { open = false, page = "root", cur = 1, pick = 1 }
+        Polisi.st = ST
+        ST.KEYS = { 172, 173, 174, 175, 201, 200, 202, 177, 27, 19, 21, 22, 24, 25, 140, 141, 142, 257, 74 }
+        ST.L, ST.W, ST.TOP, ST.ROWH = 0.02, 0.21, 0.06, 0.032
+        local function pressed(c) return truthy(ncall("IS_DISABLED_CONTROL_JUST_PRESSED", 0, c)) end
+        local function txt(text, x, y, scale, r, g, b, font, mode, rx)
+            ncall("SET_TEXT_FONT", font or 4)
+            ncall("SET_TEXT_SCALE", 0.0, scale)
+            ncall("SET_TEXT_COLOUR", r, g, b, 255)
+            if (r + g + b) > 0 then ncall("SET_TEXT_OUTLINE") end
+            if mode == "c" then ncall("SET_TEXT_CENTRE", true) end
+            if mode == "r" then
+                ncall("SET_TEXT_RIGHT_JUSTIFY", true)
+                ncall("SET_TEXT_WRAP", 0.0, rx)
+            elseif mode == "w" then
+                ncall("SET_TEXT_WRAP", x, rx)
+            end
+            ncall("BEGIN_TEXT_COMMAND_DISPLAY_TEXT", "STRING")
+            ncall("ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME", text)
+            ncall("END_TEXT_COMMAND_DISPLAY_TEXT", x, y, 0)
+        end
+
+        function ST.openMenu()
+            ST.open, ST.page, ST.cur = true, "root", 1
+            ST.pick = state.appliedIndex or state.modelIndex or 1
+        end
+        function ST.close() ST.open = false end
+
+        local function wrap(i, n) return ((i - 1) % n) + 1 end
+
+        -- ---------- isi halaman ----------
+        function ST.rows()
+            local X = Polisi.ext
+            local on = state.onDuty
+            if ST.page == "root" then
+                return "STASIUN POLISI MISSION ROW", "Polisi", {
+                    { label = "Loker Polisi", kind = "nav", page = "locker",
+                      desc = "Pilih divisi dan seragam karaktermu." },
+                    { label = "Garasi Polisi", kind = "nav", page = "garage", off = not on,
+                      desc = on and "Ambil kendaraan dinas dan partner patroli." or "Mulai dinas dulu untuk memakai garasi." },
+                    { label = on and "Selesai Dinas" or "Mulai Dinas", kind = "duty",
+                      desc = on and "Akhiri tugas dan kembali ke karakter aslimu."
+                                 or "Mulai tugas dengan divisi yang dipilih di loker." },
+                }
+            elseif ST.page == "locker" then
+                local m = POLICE_MODELS[ST.pick] or POLICE_MODELS[1]
+                local aktif = on and state.appliedIndex == ST.pick
+                return "OPSI KARAKTER", "Loker Polisi", {
+                    { label = "Divisi", kind = "list", value = m.label .. (aktif and " (aktif)" or ""), id = "div",
+                      desc = "Pilih divisi karakter polisimu." },
+                    { label = "Seragam", kind = "list", value = Polisi.of.enabled and "Acak" or "Bawaan model", id = "outfit",
+                      desc = "Acak = pakaian dan aksesori diacak tiap ganti karakter." },
+                    { label = "Acak Ulang Seragam", kind = "action", id = "reroll", off = not on,
+                      desc = on and "Acak ulang pakaian karakter yang sedang dipakai." or "Tersedia saat sedang ON DUTY." },
+                    { label = "Konfirmasi", kind = "confirm", id = "confirm",
+                      desc = on and "Terapkan divisi yang dipilih sekarang." or "Mulai dinas dengan divisi yang dipilih." },
+                }
+            else
+                local D = X and X.DIVS and X.DIVS[X.div()]
+                if not D then return "PILIH KENDARAAN", "Garasi Polisi", {} end
+                if X.carIdx > #D.cars then X.carIdx = 1 end
+                local car = D.cars[X.carIdx] or D.cars[1]
+                local P = X.p
+                local pst = ""
+                if P.spawn then pst = " (memuat)" elseif P.ped and exists(P.ped) then pst = " (aktif)" end
+                return "PILIH KENDARAAN", "Garasi Polisi", {
+                    { label = "Divisi", kind = "info", value = D.name,
+                      desc = "Divisi mengikuti karakter yang dipilih di Loker." },
+                    { label = "Kendaraan", kind = "list", value = car.label, id = "car",
+                      desc = "Pilih kendaraan dinas yang akan dipakai." },
+                    { label = "Partner", kind = "list", value = X.PARTNER_OPT[X.opt] .. pst, id = "partner",
+                      desc = "Partner patroli ikut naik kendaraan dan membantumu." },
+                    { label = "Terapkan Partner Saja", kind = "action", id = "applyp",
+                      desc = "Panggil atau lepas partner tanpa mengambil kendaraan." },
+                    { label = "Pilih & Lanjut", kind = "confirm", id = "deploy",
+                      desc = "Ambil kendaraan dinas dan mulai bertugas." },
+                }
+            end
+        end
+
+        -- ---------- aksi ----------
+        function ST.change(row, dir, me)
+            local X = Polisi.ext
+            if row.id == "div" then
+                ST.pick = wrap(ST.pick + dir, #POLICE_MODELS)
+            elseif row.id == "outfit" then
+                Polisi.of.enabled = not Polisi.of.enabled
+            elseif row.id == "car" then
+                local D = X.DIVS[X.div()]
+                X.carIdx = wrap(X.carIdx + dir, #D.cars)
+            elseif row.id == "partner" then
+                X.opt = (X.opt + dir) % 3
+            end
+        end
+        function ST.activate(row, me)
+            local X = Polisi.ext
+            if row.off then
+                notify("~y~[Stasiun] " .. (row.desc or "Belum tersedia."))
+                return
+            end
+            if row.kind == "nav" then
+                ST.page, ST.cur = row.page, 1
+            elseif row.kind == "list" then
+                ST.change(row, 1, me)
+            elseif row.kind == "duty" then
+                ST.close()
+                if state.onDuty then toggleDuty(me) else chooseModel(ST.pick, me) end
+            elseif row.id == "reroll" then
+                pcall(Polisi.of.randomize, me)
+                notify("~g~[Loker] Seragam diacak ulang.")
+            elseif row.id == "confirm" then
+                ST.close()
+                chooseModel(ST.pick, me)
+            elseif row.id == "applyp" then
+                X.applyPartner(false)
+            elseif row.id == "deploy" then
+                local free = (C.phase == "idle" or C.phase == "wrap")
+                if not free then notify("~y~[Garasi] Selesaikan panggilan yang aktif dulu.") return end
+                if X.spawnReq then notify("~y~[Garasi] Kendaraan sedang disiapkan.") return end
+                if truthy(ncall("IS_PED_IN_ANY_VEHICLE", me, false)) then notify("~y~[Garasi] Keluar dari kendaraan dulu.") return end
+                ST.close()
+                X.applyPartner(true)
+                X.requestVehicle()
+            end
+        end
+
+        -- ---------- gambar ----------
+        function ST.draw(title, banner, rows, cur)
+            local L, W = ST.L, ST.W
+            local cx, rx = L + W / 2, L + W - 0.007
+            local y = ST.TOP
+            ncall("DRAW_RECT", cx, y + 0.0375, W, 0.075, 46, 110, 185, 240)           -- banner biru
+            txt(banner, cx, y + 0.012, 1.15, 255, 255, 255, 1, "c")
+            y = y + 0.075
+            ncall("DRAW_RECT", cx, y + 0.015, W, 0.030, 0, 0, 0, 235)                  -- sub judul
+            txt(title, L + 0.007, y + 0.003, 0.31, 255, 255, 255, 4)
+            y = y + 0.030
+            for i, r in ipairs(rows) do
+                local sel = (i == cur)
+                local cy = y + ST.ROWH / 2
+                local bg = sel and { 255, 255, 255, 240 } or (r.kind == "confirm" and { 46, 99, 150, 235 } or { 0, 0, 0, 200 })
+                ncall("DRAW_RECT", cx, cy, W, ST.ROWH, bg[1], bg[2], bg[3], bg[4])
+                local c = sel and 0 or (r.off and 125 or 255)
+                txt(r.label, L + 0.007, cy - 0.013, 0.33, c, c, c, 4)
+                if r.kind == "list" and r.value then
+                    txt(sel and ("<  " .. r.value .. "  >") or r.value, rx, cy - 0.013, 0.30, c, c, c, 4, "r", rx)
+                elseif r.kind == "info" and r.value then
+                    txt(r.value, rx, cy - 0.013, 0.30, c, c, c, 4, "r", rx)
+                elseif r.kind == "nav" and sel then
+                    txt(">", rx, cy - 0.013, 0.33, c, c, c, 4, "r", rx)
+                end
+                y = y + ST.ROWH
+            end
+            local d = rows[cur] and rows[cur].desc or ""
+            ncall("DRAW_RECT", cx, y + 0.0275, W, 0.055, 0, 0, 0, 215)
+            txt(d, L + 0.007, y + 0.006, 0.27, 235, 235, 235, 4, "w", L + W - 0.026)
+            ncall("DRAW_RECT", L + W - 0.011, y + 0.014, 0.012, 0.02, 255, 255, 255, 235)   -- ikon info
+            txt("i", L + W - 0.011, y + 0.003, 0.30, 0, 0, 0, 4, "c")
+        end
+
+        -- ---------- per frame (dipanggil dari tick() saat dekat marker duty) ----------
+        function ST.tick(me)
+            if state.swap then
+                ST.open = false
+                drawHelpText("Mengganti karakter...")
+                return
+            end
+            if not ST.open then
+                if state.onDuty then
+                    Polisi.im.add("stasiun", 16, "Menu Stasiun Polisi", ST.openMenu)
+                else
+                    drawHelpText("~INPUT_FRONTEND_RIGHT~ Menu Stasiun Polisi")
+                    if truthy(ncall("IS_DISABLED_CONTROL_JUST_PRESSED", 0, 175))
+                       or truthy(ncall("IS_CONTROL_JUST_PRESSED", 0, 175)) then
+                        ST.openMenu()
+                    end
+                end
+                return
+            end
+            for _, c in ipairs(ST.KEYS) do ncall("DISABLE_CONTROL_ACTION", 0, c, true) end
+            local title, banner, rows = ST.rows()
+            local n = #rows
+            if n == 0 then ST.open = false return end
+            if ST.cur > n then ST.cur = n end
+            ST.draw(title, banner, rows, ST.cur)
+            if pressed(173) then ST.cur = wrap(ST.cur + 1, n)
+            elseif pressed(172) then ST.cur = wrap(ST.cur - 1, n) end
+            local row = rows[ST.cur]
+            if row and row.kind == "list" then
+                if pressed(174) then ST.change(row, -1, me)
+                elseif pressed(175) then ST.change(row, 1, me) end
+            end
+            if pressed(201) then
+                ST.activate(row, me)
+            elseif pressed(200) or pressed(202) or pressed(177) then
+                if ST.page ~= "root" then
+                    ST.cur = (ST.page == "locker") and 1 or 2
+                    ST.page = "root"
+                else
+                    ST.open = false
+                end
+            end
+        end
+    end
+
     local function blockMenuKeys()
         for _, c in ipairs({ 172, 27, 24, 257, 140, 141, 142, 263, 264 }) do
             ncall("DISABLE_CONTROL_ACTION", 0, c, true)
@@ -13277,48 +13546,11 @@ local function createPolisi()
         if d > INTERACT_DIST then state.menuOpen = false end   -- menjauh -> menu tertutup
         if d > DRAW_DIST then return end
         drawDutyMarker()
-        if d <= INTERACT_DIST then
-            -- Matikan aksi asli dulu (termasuk panah atas = HP), lalu baca lewat IS_DISABLED_CONTROL_JUST_PRESSED.
-            local keys = state.menuOpen and { CTRL_NEXT, CTRL_PREV, CTRL_UP, CTRL_DOWN, CTRL_BACK, CTRL_BACK2, 27, 19, 201, 202, 21, 22 }
-                or (state.onDuty and {} or { CTRL_NEXT })
-            for _, c in ipairs(keys) do
-                ncall("DISABLE_CONTROL_ACTION", 0, c, true)
-            end
-            local function pressed(c)
-                return truthy(ncall("IS_DISABLED_CONTROL_JUST_PRESSED", 0, c))
-            end
-            -- Lagi ganti model
-            if state.swap then
-                drawHelpText("Mengganti karakter...")
-                return
-            end
-            -- ON DUTY: OFF DUTY lewat menu interaksi
-            if state.onDuty then
-                state.menuOpen = false
-                Polisi.im.add("offduty", 16, "OFF DUTY", function() toggleDuty(pedEntity) end)
-                return
-            end
-            -- OFF DUTY, menu tertutup: hanya petunjuk panah kanan
-            if not state.menuOpen then
-                drawHelpText("~INPUT_FRONTEND_RIGHT~ ON DUTY")
-                if pressed(CTRL_NEXT) then
-                    state.menuOpen   = true
-                    state.menuCursor = state.modelIndex
-                end
-                return
-            end
-            -- OFF DUTY, menu terbuka: pilih karakter -> otomatis ON DUTY
-            drawMenu()
-            if pressed(CTRL_DOWN) then
-                moveCursor(1)
-            elseif pressed(CTRL_UP) then
-                moveCursor(-1)
-            elseif pressed(CTRL_INTERACT) then
-                confirmCursor(pedEntity)
-                state.menuOpen = false
-            elseif pressed(CTRL_BACK) or pressed(CTRL_BACK2) or pressed(202) then
-                state.menuOpen = false
-            end
+        if Polisi.st and d > INTERACT_DIST then Polisi.st.open = false end
+        if d <= INTERACT_DIST and Polisi.st then
+            -- aksi asli (panah kanan dll) ditangani Polisi.st: menu stasiun (loker / garasi / mulai-selesai dinas)
+            if not Polisi.st.open and not state.onDuty then ncall("DISABLE_CONTROL_ACTION", 0, CTRL_NEXT, true) end
+            Polisi.st.tick(pedEntity)
         end
     end
     ----------------------------------------------------------------
