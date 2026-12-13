@@ -7807,6 +7807,7 @@ local function createPolisi()
             aimRelease(old)
         end
         local e = { ped = target, since = t, lastAim = t }
+        if log then log("[todong] mulai reaksi ped=" .. tostring(target)) end
         local inVeh = truthy(ncall("IS_PED_IN_ANY_VEHICLE", target, false))
         if inVeh then
             -- pengemudi ditodong: injak rem & berhenti (penumpang dibiarkan)
@@ -7821,7 +7822,7 @@ local function createPolisi()
             local r = math.random()
             ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", target, true)
             if r < AIM.pHands then
-                ncall("CLEAR_PED_TASKS_IMMEDIATELY", target)
+                ncall("CLEAR_PED_TASKS", target)
                 ncall("TASK_HANDS_UP", target, -1, me, -1, false)   -- hadap pemain, tangan di atas
                 e.mode = "hands"
             elseif r < AIM.pHands + AIM.pCower then
@@ -7834,7 +7835,7 @@ local function createPolisi()
                 ncall("SET_PED_KEEP_TASK", target, true)
                 e.mode, e.expire = "flee", t + 15000
             end
-            ncall("PLAY_PED_AMBIENT_SPEECH_NATIVE", target, "GENERIC_FRIGHTENED_HIGH", "SPEECH_PARAMS_FORCE_SHOUTED")
+            if log then log("[todong] task selesai mode=" .. tostring(e.mode)) end
         end
         AIM.list[#AIM.list + 1] = e
         AIM.byPed[target] = e
@@ -8177,9 +8178,10 @@ local function createPolisi()
         s.fate = "surrender"
         s.surrenderAt = now()
         ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", s.ped, true)
-        ncall("CLEAR_PED_TASKS_IMMEDIATELY", s.ped)
+        if log then log("[todong] tersangka menyerah ped=" .. tostring(s.ped)) end
+        ncall("CLEAR_PED_TASKS", s.ped)
         ncall("TASK_HANDS_UP", s.ped, -1, me, -1, false)
-        ncall("PLAY_PED_AMBIENT_SPEECH_NATIVE", s.ped, "GENERIC_FRIGHTENED_HIGH", "SPEECH_PARAMS_FORCE_SHOUTED")
+        if log then log("[todong] menyerah OK") end
     end
     local function cuff(s, me, byBackup)
         if not exists(s.ped) then return end
@@ -8425,14 +8427,14 @@ local function createPolisi()
                 end
             end
             if #cars == 0 then return false end
-            local scen = { "WORLD_HUMAN_STAND_IMPATIENT", "WORLD_HUMAN_STAND_MOBILE" }
             for i, m in ipairs(need.peds) do
                 local c = cars[i] or cars[1]
                 local ox, oy = offsetXY(c[1], c[2], h, -2.4, 1.2 * i)
                 local p = makePed(m, ox, oy, z, h + 90.0, nil)
                 if p then
                     ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", p, true)
-                    ncall("TASK_START_SCENARIO_IN_PLACE", p, scen[i] or scen[1], 0, true)
+                    ncall("TASK_STAND_STILL", p, -1)
+                    ncall("SET_PED_KEEP_TASK", p, true)
                     addSuspect(p, { noise = true })
                 end
             end
@@ -9152,9 +9154,14 @@ local function createPolisi()
                     notify("~o~[Patroli] Salah satu tidak terima dan menyerang!")
                 else
                     s.st = "dispersed"
-                    ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", s.ped, false)
-                    ncall("CLEAR_PED_TASKS", s.ped)
-                    ncall("TASK_WANDER_STANDARD", s.ped, 10.0, 10)
+                    if def.kind == "crash" then
+                        -- korban laka tetap di TKP, tidak langsung pergi
+                        ncall("TASK_STAND_STILL", s.ped, -1)
+                    else
+                        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", s.ped, false)
+                        ncall("CLEAR_PED_TASKS", s.ped)
+                        ncall("TASK_WANDER_STANDARD", s.ped, 10.0, 10)
+                    end
                 end
             end
         end
@@ -9179,12 +9186,20 @@ local function createPolisi()
                 Polisi.im.add("borgol", 10, def.cuffText or "Borgol tersangka", function() cuff(nearSus, me) end)
             elseif def.kind == "noise" or def.kind == "crash" then
                 -- peringatan / pemeriksaan: dekati kelompok
+                local found = false
                 for _, s in ipairs(C.sus) do
-                    if s.st == "active" and exists(s.ped) and distToPoint(s.ped, px, py, pz) < 4.5 then
-                        Polisi.im.add("warn", 11, def.prompt or "Beri peringatan", function() warnGroup(s, me) end)
+                    if (s.st == "active" or s.st == "surrender") and exists(s.ped) and distToPoint(s.ped, px, py, pz) < 7.0 then
+                        Polisi.im.add("warn", 11, def.prompt or "Beri peringatan", function()
+                            for _, v in ipairs(C.sus) do
+                                if v.st == "surrender" then v.st = "active" end
+                            end
+                            warnGroup(s, me)
+                        end)
+                        found = true
                         break
                     end
                 end
+                if not found then Polisi.im.hint("Dekati orang di TKP, lalu tekan ~INPUT_FRONTEND_RIGHT~") end
             elseif alive == 0 and pending > 0 and not tmNear then
                 drawHelpText("Dekati tahanan lalu tekan ~INPUT_FRONTEND_RIGHT~ (Escort / Release) untuk menutup kasus")
             end
@@ -9607,10 +9622,15 @@ local function createPolisi()
             local myVeh = vehOf(me)
             local pVeh = vehOf(P.ped)
             local d = distToPoint(P.ped, px, py, pz)
+            -- selama pemain di kendaraan, partner dilarang turun sendiri (combat attribute 3)
+            ncall("SET_PED_COMBAT_ATTRIBUTES", P.ped, 3, myVeh == nil)
+            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", P.ped, myVeh ~= nil)
             if myVeh then
-                if pVeh ~= myVeh then
+                if truthy(ncall("IS_PED_GETTING_INTO_A_VEHICLE", P.ped)) then
+                    P.waitSince = t   -- sedang naik: jangan diberi perintah ulang
+                elseif pVeh ~= myVeh then
                     P.waitSince = P.waitSince or t
-                    if t - P.waitSince > 4000 then
+                    if t - P.waitSince > 7000 then
                         P.waitSince = t
                         if d < 35.0 then
                             ncall("TASK_ENTER_VEHICLE", P.ped, myVeh, 6000, 0, 2.0, 1, 0)
@@ -9648,6 +9668,10 @@ local function createPolisi()
                     P.busy, P.target = false, nil
                     ncall("CLEAR_PED_TASKS", P.ped)
                 end
+                return
+            end
+            if vehOf(me) then   -- masih di mobil: jangan beri tugas yang membuat partner turun
+                P.busy, P.target = false, nil
                 return
             end
             if t < (P.assistAt or 0) then return end
