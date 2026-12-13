@@ -7176,15 +7176,12 @@ end
 local function createPolisi()
     --[[
         POLISI JOB -- PATROLI & CALLOUT
-        - Marker on-duty / off-duty di Mission Row PD (D-pad kanan -> pilih seragam -> X -> ON DUTY; OFF DUTY = X)
+        - Marker on-duty / off-duty di Mission Row PD (D-pad kanan -> pilih seragam -> D-pad kanan; OFF DUTY lewat menu interaksi)
         - ON DUTY : ganti model, armor + senjata polisi, polisi NPC tidak mengejar
         - OFF DUTY: senjata script dicopot, model asli dikembalikan
         - Blip kantor polisi (biru = OFF DUTY, merah = ON DUTY)
-        PATROLI (ON DUTY): dispatch masuk berkala -> D-pad KANAN terima / D-pad KIRI tolak -> menuju TKP (blip + rute)
-          Jenis panggilan: perampokan minimarket / SPBU, pengemudi mabuk, ugal-ugalan, kendaraan dicuri,
-                           baku tembak geng, jambret, keributan.
-          Di TKP: todong tersangka (bidik) -> menyerah; nyalakan siren di dekat mobil tersangka -> menepi
-                  atau kabur; X borgol; D-pad BAWAH minta backup; D-pad KIRI batalkan panggilan.
+        KONTROL: semua interaksi lewat D-pad KANAN (lihat blok 'MENU INTERAKSI' / Polisi.im).
+                 Di dalam menu: Atas/Bawah pindah, Kanan pilih, Kiri/Bulat tutup.
         TODONG REALISTIS: warga ambient mengangkat tangan saat dibidik (tetap ada).
         POLANTAS: tilang interaktif (sirine + D-pad KIRI menepikan, dekati kendaraan + X = panel tilang) dan
                   PANGGIL DEREK untuk kendaraan yang ditilang (lihat blok 'TILANG INTERAKTIF + DEREK').
@@ -7630,7 +7627,7 @@ local function createPolisi()
         end
         -- footer
         drawRect(UI.cx, y + UI.footerH / 2, UI.w, UI.footerH, 20, 20, 20, 220)
-        local hint = state.swap and "Mengganti karakter..." or "D-pad Atas/Bawah   X: ok   Kiri/Bulat: tutup"
+        local hint = state.swap and "Mengganti karakter..." or "Atas/Bawah   Kanan: ok   Kiri: tutup"
         drawText(hint, padX, y + UI.footerH / 2 - 0.012, 0.28, 200, 200, 200, 255)
     end
     ----------------------------------------------------------------
@@ -7882,7 +7879,7 @@ local function createPolisi()
     --         -> tangani tersangka (todong / siren / borgol / peringatan) -> Kode 4.
     --   Konsep alur terinspirasi mod patroli PC; SELURUH kode di bawah ditulis sendiri
     --   untuk Lua + native hub ini (tanpa DELETE_*, tanpa native pointer, tanpa while/WAIT).
-    --   Tombol PS4:  D-pad Kanan = terima | D-pad Kiri = tolak / batalkan | D-pad Bawah = backup | X = borgol / peringatan
+    --   Tombol PS4:  semua aksi lewat menu interaksi (D-pad Kanan)
     ----------------------------------------------------------------
     local CFG = {
         firstCallMs  = 20000,    -- panggilan pertama setelah ON DUTY
@@ -8172,7 +8169,7 @@ local function createPolisi()
         ncall("TASK_HANDS_UP", s.ped, -1, me, -1, false)
         ncall("PLAY_PED_AMBIENT_SPEECH_NATIVE", s.ped, "GENERIC_FRIGHTENED_HIGH", "SPEECH_PARAMS_FORCE_SHOUTED")
     end
-    local function cuff(s, me)
+    local function cuff(s, me, byBackup)
         if not exists(s.ped) then return end
         s.st = "cuffed"
         s.cuffedAt = now()
@@ -8187,7 +8184,7 @@ local function createPolisi()
         C.stats.arrested = C.stats.arrested + 1
         s.processed = isTicket   -- borgol asli: kasus baru selesai setelah tahanan diproses lewat menu (D-pad Kanan)
         notify((C.call and C.call.cuffMsg) or "~g~[Patroli] Tersangka diborgol.")
-        if not isTicket then notify("~b~[Patroli] Dekati tahanan + D-pad KANAN untuk menu (cek, geledah, escort, dll).") end
+        if not isTicket and not byBackup then notify("~b~[Patroli] Dekati tahanan + D-pad KANAN untuk menu (cek, geledah, escort, dll).") end
         say("cuff")
     end
 
@@ -8758,7 +8755,8 @@ local function createPolisi()
             { id = "pat",      label = "Pat Down The Ped",              col = T.GREEN },
             { id = "breath",   label = "Breathalyzer Test",             col = T.GREEN },
             { id = "drug",     label = "Drug Swab Test",                col = T.GREEN },
-            { id = "escort",   label = "Request Escort Vehicle",        col = T.WHITE },
+            { id = "escort",   label = "Request Escort: P. Transport",  col = T.WHITE, esc = 1 },
+            { id = "escort",   label = "Request Escort: Ambulans",      col = T.WHITE, esc = 2 },
             { id = "release",  label = "Release Handcuff",              col = T.ORANGE },
         }
         T.ANSWERS = { "Saya cuma lewat sini, Pak, sumpah!", "Itu bukan punya saya, Pak.", "Saya baru pulang kerja, Pak.",
@@ -9004,13 +9002,12 @@ local function createPolisi()
                 local right
                 if it.id == "grab" then right = s.grab and "Lepas" or "Grab"
                 elseif it.id == "kneel" then right = s.kneel and "Berdiri" or nil
-                elseif it.id == "escort" then right = "< " .. T.ESC[T.esc].label .. " >"
                 elseif it.id == "release" then right = "Let Go" end
                 if right then T.txt(right, rx, cy - 0.013, 0.33, col, 4, "r", rx) end
                 y = y + rowH
             end
             ncall("DRAW_RECT", cx, y + 0.014, W, 0.028, 20, 20, 20, 220)
-            T.txt("Atas/Bawah  X: pilih  Kiri/Kanan: ganti  Bulat: tutup", L + 0.006, y + 0.003, 0.25, { 200, 200, 200 })
+            T.txt("Atas/Bawah  Kanan: pilih  Kiri/Bulat: tutup", L + 0.006, y + 0.003, 0.25, { 200, 200, 200 })
         end
 
         ---------------- TICK (dipanggil dari sceneTick) ----------------
@@ -9035,8 +9032,7 @@ local function createPolisi()
             end
             if not T.open then
                 if near then
-                    lockCtrls({ 175 })
-                    if ctrlPressed(175) then T.openFor(near) end
+                    Polisi.im.add("tahanan", 12, "Menu tahanan", function() T.openFor(near) end)
                 end
                 return
             end
@@ -9052,13 +9048,35 @@ local function createPolisi()
             local n = #T.ITEMS
             if T.pr(172) then T.cur = (T.cur - 2) % n + 1 end
             if T.pr(173) then T.cur = T.cur % n + 1 end
-            if T.ITEMS[T.cur].id == "escort" then
-                if T.pr(175) then T.esc = T.esc % #T.ESC + 1 end
-                if T.pr(174) then T.esc = (T.esc - 2) % #T.ESC + 1 end
+            if T.pr(202) or T.pr(177) or T.pr(174) then T.open = false return end
+            if T.pr(175) then
+                local it = T.ITEMS[T.cur]
+                if it.esc then T.esc = it.esc end
+                T.act(it.id, s, me)
             end
-            if T.pr(202) then T.open = false return end
-            if T.pr(201) then T.act(T.ITEMS[T.cur].id, s, me) end
         end
+    end
+
+    ---------------- PERINGATAN KELOMPOK (dipakai pemain & backup) ----------------
+    local function warnGroup(near, me)
+        local def = C.call
+        if not def then return end
+        local trouble = (math.random() < (def.trouble or 0.3))
+        for _, s in ipairs(C.sus) do
+            if s.st == "active" and exists(s.ped) then
+                if trouble and s == near then
+                    fightPlayer(s, me)
+                    ncall("GIVE_WEAPON_TO_PED", s.ped, hashOf("WEAPON_BOTTLE") or 0, 1, false, true)
+                    notify("~o~[Patroli] Salah satu tidak terima dan menyerang!")
+                else
+                    s.st = "dispersed"
+                    ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", s.ped, false)
+                    ncall("CLEAR_PED_TASKS", s.ped)
+                    ncall("TASK_WANDER_STANDARD", s.ped, 10.0, 10)
+                end
+            end
+        end
+        if not trouble then notify(def.okMsg or "~g~[Patroli] Mereka membubarkan diri.") end
     end
 
     local function sceneTick(me, px, py, pz, t)
@@ -9072,54 +9090,27 @@ local function createPolisi()
             pending, tmNear = TM.scan(me, px, py, pz)
             TM.tick(me, px, py, pz, t, tmNear)
         end
-        -- X borgol
         if TM and TM.open then
             -- menu tahanan terbuka: semua tombol dipakai menu
-        elseif nearCuff and nearSus then
-            lockCtrls({ 201 })
-            drawHelpText("~INPUT_FRONTEND_ACCEPT~ " .. (def.cuffText or "Borgol tersangka"))
-            if ctrlPressed(201) then cuff(nearSus, me) end
-        elseif def.kind == "noise" or def.kind == "crash" then
-            -- peringatan / pemeriksaan: dekati kelompok lalu tekan X
-            local near
-            for _, s in ipairs(C.sus) do
-                if s.st == "active" and exists(s.ped) and distToPoint(s.ped, px, py, pz) < 4.5 then near = s; break end
-            end
-            if near then
-                lockCtrls({ 201 })
-                drawHelpText("~INPUT_FRONTEND_ACCEPT~ " .. (def.prompt or "Beri peringatan"))
-                if ctrlPressed(201) then
-                    local trouble = (math.random() < (def.trouble or 0.3))
-                    local troubleMaker = trouble and near or nil
-                    for _, s in ipairs(C.sus) do
-                        if s.st == "active" and exists(s.ped) then
-                            if s == troubleMaker then
-                                fightPlayer(s, me)
-                                ncall("GIVE_WEAPON_TO_PED", s.ped, hashOf("WEAPON_BOTTLE") or 0, 1, false, true)
-                                notify("~o~[Patroli] Salah satu tidak terima dan menyerang!")
-                            else
-                                s.st = "dispersed"
-                                ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", s.ped, false)
-                                ncall("CLEAR_PED_TASKS", s.ped)
-                                ncall("TASK_WANDER_STANDARD", s.ped, 10.0, 10)
-                            end
-                        end
-                    end
-                    if not trouble then notify(def.okMsg or "~g~[Patroli] Mereka membubarkan diri.") end
-                end
-            end
-        elseif tmNear then
-            drawHelpText("~INPUT_FRONTEND_RIGHT~ Menu tahanan   ~INPUT_FRONTEND_DOWN~ Backup")
-        elseif alive == 0 and pending > 0 then
-            drawHelpText("Dekati tahanan + ~INPUT_FRONTEND_RIGHT~ Menu tahanan (Escort / Release) untuk menutup kasus   ~INPUT_FRONTEND_LEFT~ Batalkan")
         else
-            -- petunjuk tombol
-            drawHelpText("~INPUT_FRONTEND_UP~ Radio   ~INPUT_FRONTEND_DOWN~ Backup   ~INPUT_FRONTEND_LEFT~ Batalkan panggilan")
+            if nearCuff and nearSus then
+                Polisi.im.add("borgol", 10, def.cuffText or "Borgol tersangka", function() cuff(nearSus, me) end)
+            elseif def.kind == "noise" or def.kind == "crash" then
+                -- peringatan / pemeriksaan: dekati kelompok
+                for _, s in ipairs(C.sus) do
+                    if s.st == "active" and exists(s.ped) and distToPoint(s.ped, px, py, pz) < 4.5 then
+                        Polisi.im.add("warn", 11, def.prompt or "Beri peringatan", function() warnGroup(s, me) end)
+                        break
+                    end
+                end
+            elseif alive == 0 and pending > 0 and not tmNear then
+                drawHelpText("Dekati tahanan lalu tekan ~INPUT_FRONTEND_RIGHT~ (Escort / Release) untuk menutup kasus")
+            end
+            Polisi.im.add("batal", 60, "Batalkan panggilan", function()
+                finishCall("~y~[Patroli] Panggilan dibatalkan.", false)
+            end)
         end
-        if ctrlPressed(174) and not nearCuff then
-            finishCall("~y~[Patroli] Panggilan dibatalkan.", false)
-            return
-        end
+        if not C.call then return end
         -- selesai?
         if alive == 0 and pending == 0 and not (TM and TM.tr) then
             local arrested, dead = 0, 0
@@ -9149,30 +9140,31 @@ local function createPolisi()
             if t >= C.nextAt and not (Polisi.ext and Polisi.ext.busy and Polisi.ext.busy()) then offerCall(px, py, pz) end
         elseif C.phase == "offer" then
             local left = math.max(0, math.floor((C.offerAt - t) / 1000))
-            lockCtrls({ 174, 175 })
-            drawHelpText("~INPUT_FRONTEND_RIGHT~ Terima   ~INPUT_FRONTEND_LEFT~ Tolak   (" .. left .. "d)  " .. C.call.title .. " - " .. C.loc.name)
-            if ctrlPressed(175) then
-                C.phase = "enroute"
-                C.sus, C.backupUsed, C.backup = {}, false, nil
-                showCallBlip(C.loc.x, C.loc.y, C.loc.z, 1, "TKP: " .. C.call.title, true)
-                notify("~g~[Patroli] Panggilan diterima. Menuju TKP: " .. C.loc.name)
-                if Polisi.ext and Polisi.ext.onAccept then pcall(Polisi.ext.onAccept, C.call) end
-            elseif ctrlPressed(174) or t >= C.offerAt then
+            Polisi.im.hint("~INPUT_FRONTEND_RIGHT~ Panggilan (" .. left .. "d): " .. C.call.title .. " - " .. C.loc.name)
+            local function decline()
                 notify("~y~[Patroli] Panggilan ditolak.")
                 say("decline")
                 C.phase, C.call, C.loc = "idle", nil, nil
                 scheduleNext(CFG.declineGapMs)
             end
+            Polisi.im.add("terima", 1, "Terima panggilan", function()
+                if C.phase ~= "offer" then return end
+                C.phase = "enroute"
+                C.sus, C.backupUsed, C.backup = {}, false, nil
+                showCallBlip(C.loc.x, C.loc.y, C.loc.z, 1, "TKP: " .. C.call.title, true)
+                notify("~g~[Patroli] Panggilan diterima. Menuju TKP: " .. C.loc.name)
+                if Polisi.ext and Polisi.ext.onAccept then pcall(Polisi.ext.onAccept, C.call) end
+            end)
+            Polisi.im.add("tolak", 2, "Tolak panggilan", decline)
+            if t >= C.offerAt then decline() end
         elseif C.phase == "enroute" then
-            lockCtrls({ 174 })
             ncall("REQUEST_COLLISION_AT_COORD", C.loc.x, C.loc.y, C.loc.z)
-            if ctrlPressed(174) then
+            Polisi.im.add("batal", 60, "Batalkan panggilan", function()
                 notify("~y~[Patroli] Panggilan dibatalkan.")
                 hideCallBlip()
                 C.phase, C.call, C.loc = "idle", nil, nil
                 scheduleNext(CFG.declineGapMs)
-                return
-            end
+            end)
             if distToPoint(me, C.loc.x, C.loc.y, C.loc.z) <= CFG.spawnDist then
                 if C.falseCall then
                     finishCall("~y~[Patroli] Laporan PALSU - tidak ada apa-apa di TKP. Kode 4.", false)
@@ -9694,14 +9686,12 @@ local function createPolisi()
             X.marker(RETURN_PT, 255, 60, 60, 3.0)
             local spd = tonumber(ncall("GET_ENTITY_SPEED", X.veh)) or 0.0
             if spd > 2.0 then return end
-            drawHelpText("~INPUT_FRONTEND_ACCEPT~ Kembalikan kendaraan dinas")
-            ncall("DISABLE_CONTROL_ACTION", 0, 201, true)
-            if pressed(201) then
+            Polisi.im.add("kembali", 15, "Kembalikan kendaraan dinas", function()
                 X.returning = { start = t }
                 ncall("SET_VEHICLE_SIREN", X.veh, false)
                 ncall("TASK_LEAVE_VEHICLE", me, X.veh, 0)
                 if partnerIn then ncall("TASK_LEAVE_VEHICLE", P.ped, X.veh, 0) end
-            end
+            end)
         end
 
         ------------------------------------------------------------
@@ -9718,6 +9708,7 @@ local function createPolisi()
                 "Mobil: < " .. car.label .. " >",
                 "< " .. PARTNER_OPT[X.opt] .. " >" .. status,
                 "AMBIL KENDARAAN DINAS",
+                "Terapkan partner",
             }
         end
         function X.drawPanel(title, rows, cursor, hint)
@@ -9747,30 +9738,25 @@ local function createPolisi()
             local free = (C.phase == "idle" or C.phase == "wrap")
             X.marker(GARAGE, 0, 200, 255, 1.6)
             if d > 2.5 or vehOf(me) or not free or X.spawnReq then X.menu = false; return end
-            for _, c in ipairs(GARAGE_KEYS) do ncall("DISABLE_CONTROL_ACTION", 0, c, true) end
             if not X.menu then
-                drawHelpText("~INPUT_FRONTEND_RIGHT~ Garasi Dinas (kendaraan & partner)")
-                if pressed(175) then X.menu, X.cur = true, 1 end
+                Polisi.im.add("garasi", 14, "Garasi Dinas (kendaraan & partner)", function() X.menu, X.cur = true, 1 end)
                 return
             end
+            for _, c in ipairs(GARAGE_KEYS) do ncall("DISABLE_CONTROL_ACTION", 0, c, true) end
             local D = DIVS[X.div()]
-            X.drawPanel("GARASI " .. D.short, X.rows(), X.cur, "Atas/Bawah  Kiri/Kanan  X ok  Bulat tutup")
-            if pressed(173) then X.cur = X.cur % 3 + 1
-            elseif pressed(172) then X.cur = (X.cur - 2) % 3 + 1 end
-            local step = 0
-            if pressed(175) then step = 1 elseif pressed(174) then step = -1 end
-            if step ~= 0 then
-                if X.cur == 1 then X.carIdx = ((X.carIdx - 1 + step) % #D.cars) + 1
-                elseif X.cur == 2 then X.opt = (X.opt + step) % 3 end
-            end
-            if pressed(201) or pressed(191) then
-                if X.cur == 2 then
-                    X.applyPartner(false)
-                else
+            X.drawPanel("GARASI " .. D.short, X.rows(), X.cur, "Atas/Bawah  Kanan pilih  Kiri tutup")
+            if pressed(173) then X.cur = X.cur % 4 + 1
+            elseif pressed(172) then X.cur = (X.cur - 2) % 4 + 1 end
+            if pressed(175) then
+                if X.cur == 1 then X.carIdx = (X.carIdx % #D.cars) + 1
+                elseif X.cur == 2 then X.opt = (X.opt + 1) % 3
+                elseif X.cur == 3 then
                     X.applyPartner(true)
                     X.requestVehicle()
+                else
+                    X.applyPartner(false)
                 end
-            elseif pressed(200) or pressed(177) then
+            elseif pressed(174) or pressed(200) or pressed(177) then
                 X.menu = false
             end
         end
@@ -10446,13 +10432,14 @@ local function createPolisi()
             end
             local E = Polisi.ext
             if E and E.drawPanel then
-                E.drawPanel("TILANG  " .. P.tg.plate, rows, P.cur, "Atas/Bawah  Kiri/Kanan  X ok  Bulat tutup")
+                E.drawPanel("TILANG  " .. P.tg.plate, rows, P.cur, "Atas/Bawah  Kanan pilih  Kiri tutup")
             end
             local n = #rows
             if ctrlPressed(173) then P.cur = P.cur % n + 1
             elseif ctrlPressed(172) then P.cur = (P.cur - 2) % n + 1 end
             local step = 0
-            if ctrlPressed(175) then step = 1 elseif ctrlPressed(174) then step = -1 end
+            local ok = ctrlPressed(175)
+            if ok and not tk and P.cur < 3 then step, ok = 1, false end
             if step ~= 0 and not tk then
                 if P.cur == 1 then
                     P.vi = ((P.vi - 1 + step) % #P.list) + 1
@@ -10461,14 +10448,10 @@ local function createPolisi()
                     P.act = ((P.act - 1 + step) % a) + 1
                 end
             end
-            if ctrlPressed(201) or ctrlPressed(191) then
+            if ok then
                 if not tk then
-                    if P.cur == 3 then
-                        T.issue(P.tg, P.list[P.vi], P.act)
-                        T.panel = nil
-                    else
-                        P.cur = P.cur + 1
-                    end
+                    T.issue(P.tg, P.list[P.vi], P.act)
+                    T.panel = nil
                 else
                     if P.cur == 2 then
                         if T.job and T.job.veh == v then
@@ -10486,7 +10469,7 @@ local function createPolisi()
                         T.panel = nil
                     end
                 end
-            elseif ctrlPressed(200) or ctrlPressed(177) then
+            elseif ctrlPressed(174) or ctrlPressed(200) or ctrlPressed(177) then
                 T.panel = nil
             end
         end
@@ -10526,7 +10509,7 @@ local function createPolisi()
             if not px then return end
             if not T.live then
                 T.live = true
-                notify("~b~[Polantas] Tilang aktif: sirine nyala + D-pad Kiri = menepikan, dekati kendaraan + X = tilang/derek.")
+                notify("~b~[Polantas] Tilang aktif: sirine nyala lalu D-pad Kanan = menepikan; dekati kendaraan + D-pad Kanan = tilang/derek.")
             end
             T.towTick(t, me)
             T.pulledTick(t, me)
@@ -10546,12 +10529,10 @@ local function createPolisi()
                     end
                     local c = T.pullCand
                     if c and exists(c.veh) and driverOf(c.veh) == c.drv then
-                        lockCtrls({ 174 })
-                        drawHelpText("~INPUT_FRONTEND_LEFT~ Perintahkan menepi: " .. c.plate)
-                        if ctrlPressed(174) then
+                        Polisi.im.add("menepi", 13, "Perintahkan menepi: " .. c.plate, function()
                             T.pullCand = nil
                             T.pullOver(c)
-                        end
+                        end)
                     else
                         T.pullCand = nil
                     end
@@ -10575,11 +10556,9 @@ local function createPolisi()
             local cv = T.cand
             if cv and exists(cv) then
                 local tk = T.tickets[cv]
-                lockCtrls({ 201 })
-                drawHelpText("~INPUT_FRONTEND_ACCEPT~ " .. (tk and "Panel tilang / derek  " or "Periksa & tilang  ") .. plateOf(cv))
-                if ctrlPressed(201) then
+                Polisi.im.add("tilang", 13, (tk and "Panel tilang / derek " or "Periksa & tilang ") .. plateOf(cv), function()
                     T.openPanel(makeTarget(cv))
-                end
+                end)
             end
         end
 
@@ -10985,6 +10964,9 @@ local function createPolisi()
                 visible = (los == nil) or truthy(los)
             end
             if far <= 60.0 then visible = true end
+            for _, u in ipairs(POT.units) do
+                if u.def.air and u.phase ~= "load" and u.phase ~= "dead" then visible = true end
+            end
             if visible then
                 if s.lostSince then notify("~g~[Pengejaran] Kontak visual kembali!") end
                 s.lostSince = nil
@@ -11072,10 +11054,6 @@ local function createPolisi()
             local t = now()
             if not force and t < (POT.cool[id] or 0) then
                 dispatch(def.label .. " belum siap (" .. math.ceil((POT.cool[id] - t) / 1000) .. " d).")
-                return false
-            end
-            if def.elite and not force and not (POT.pt and POT.pLevel >= 3) then
-                dispatch("Unit ELITE hanya tersedia setelah 3 menit pengejaran.")
                 return false
             end
             if #POT.units >= MAX_UNITS then dispatch("Semua unit sedang bertugas, tunggu sebentar."); return false end
@@ -11188,25 +11166,378 @@ local function createPolisi()
             for _, m in ipairs(u.crew) do
                 if def.air then hideEntity(m.ped) else lingerAdd(m.ped) end
             end
-            if POT.transport == u then POT.transport = nil end
             if not silent then dispatch(def.label .. " kembali ke markas.") end
         end
         function POT.standDownAll()
             for _, u in ipairs(POT.units) do standDown(u, true) end
         end
 
-        local function arrive(u, t)
-            local def = u.def
-            u.phase, u.arrAt = "arrived", t
+        ---------------- AI UNIT BACKUP ----------------
+        local function alive(p) return p and exists(p) and not isDead(p) end
+
+        -- semua tersangka yang masih harus ditangani
+        local function targets()
+            local out = {}
+            if C.phase == "scene" then
+                for _, s in ipairs(C.sus or {}) do
+                    if (s.st == "active" or s.st == "surrender") and s.ped and exists(s.ped) then out[#out + 1] = s end
+                end
+            end
+            if Polisi.op and Polisi.op.hostiles then
+                for _, g in ipairs(Polisi.op.hostiles()) do
+                    g.swat = true
+                    out[#out + 1] = g
+                end
+            end
+            return out
+        end
+        local function inCar(s)
+            return s.veh and exists(s.veh) and not s.out and s.st == "active"
+        end
+        local function entOf(s) return inCar(s) and s.veh or s.ped end
+        local function nearestTarget(list, from)
+            local best, bd = nil, 1e9
+            for _, s in ipairs(list) do
+                local d = distBetween(from, entOf(s))
+                -- kendaraan yang masih jalan diprioritaskan
+                if inCar(s) and not s.stopped then d = d - 1000.0 end
+                if d < bd then best, bd = s, d end
+            end
+            return best
+        end
+
+        -- beri tugas hanya kalau berubah (atau sudah kedaluwarsa) supaya animasi tidak ter-reset
+        local function order(m, key, t, every, fn)
+            if m.key == key and (not every or t - m.keyAt < every) then return end
+            m.key, m.keyAt = key, t
+            fn()
+        end
+        local function goTo(m, ent, t, stop)
+            order(m, "go" .. tostring(ent), t, 2500, function()
+                ncall("TASK_GO_TO_ENTITY", m.ped, ent, -1, stop or 1.5, 3.0, 1073741824, 0)
+            end)
+        end
+        local function attack(m, ped, t)
+            order(m, "atk" .. tostring(ped), t, 8000, function()
+                ncall("SET_PED_COMBAT_ATTRIBUTES", m.ped, 5, true)
+                ncall("TASK_COMBAT_PED", m.ped, ped, 0, 16)
+            end)
+        end
+        local function aim(m, ped, t)
+            order(m, "aim" .. tostring(ped), t, 5000, function()
+                ncall("TASK_AIM_GUN_AT_ENTITY", m.ped, ped, 6000, false)
+            end)
+        end
+
+        local function disembark(u, t)
+            u.phase, u.arrAt, u.nextThink = "engage", u.arrAt or t, t + 1800
             for _, m in ipairs(u.crew) do
-                if exists(m.ped) and not isDead(m.ped) then ncall("TASK_LEAVE_VEHICLE", m.ped, m.veh, 0) end
+                m.key = nil
+                if alive(m.ped) and truthy(ncall("IS_PED_IN_VEHICLE", m.ped, m.veh, false)) then
+                    ncall("TASK_VEHICLE_TEMP_ACTION", m.ped, m.veh, 27, 3000)
+                    ncall("TASK_LEAVE_VEHICLE", m.ped, m.veh, 0)
+                end
             end
-            if def.role == "transport" then
-                POT.transport = u
-                notify("~b~[SASPA] Unit transport tiba. Tahanan yang diborgol akan dibawa.")
-            else
-                dispatch(def.label .. " tiba di lokasi.")
+            if not u.saidArrive then
+                u.saidArrive = true
+                dispatch(u.def.label .. " tiba di lokasi.")
             end
+        end
+        local function mount(u, t)
+            u.phase, u.mountAt = "mount", t
+            for _, m in ipairs(u.crew) do
+                m.key = nil
+                if alive(m.ped) and exists(m.veh) then
+                    ncall("TASK_ENTER_VEHICLE", m.ped, m.veh, 6000, m.seat, 3.0, 1, 0)
+                end
+            end
+        end
+
+        -- borgol oleh petugas, lalu masukkan ke mobil unit
+        local function takeCustody(u, m, s, t)
+            m.custody, m.custodyAt, m.boarding, m.key = s, t, false, nil
+            s.byBackup, s.bkBy = true, m
+        end
+        local function custodyTick(u, m, t)
+            local s = m.custody
+            if not exists(s.ped) or s.processed or s.st ~= "cuffed" then m.custody = nil return end
+            local seat = (m.seat == -1) and 1 or 2
+            if not m.boarding then
+                if t - m.custodyAt < 2400 then return end
+                m.boarding, m.boardAt = true, t
+                ncall("CLEAR_PED_TASKS", s.ped)
+                ncall("TASK_ENTER_VEHICLE", s.ped, m.veh, 9000, seat, 1.0, 1, 0)
+                goTo(m, m.veh, t, 2.0)
+                return
+            end
+            local inside = truthy(ncall("IS_PED_IN_VEHICLE", s.ped, m.veh, false))
+            if inside or t - m.boardAt > 10000 then
+                if not inside then
+                    ncall("SET_PED_INTO_VEHICLE", s.ped, m.veh, seat)
+                    if not truthy(ncall("IS_PED_IN_VEHICLE", s.ped, m.veh, false)) then hideEntity(s.ped) end
+                end
+                s.processed, s.transported = true, true
+                m.custody = nil
+                notify("~g~[Backup] Tahanan diamankan di mobil " .. u.def.label .. ".")
+            end
+        end
+
+        -- satu petugas menangani satu tersangka
+        local function handle(u, m, s, me, t, lead)
+            local p = s.ped
+            local d = distBetween(m.ped, p)
+            if s.st == "surrender" then
+                local holder = s.bkBy
+                if not (holder and alive(holder.ped) and holder.unit.phase ~= "dead") then
+                    s.bkBy, holder = m, m
+                end
+                if holder ~= m then aim(m, p, t) return end
+                m.nearAt = m.nearAt or t
+                if d > 2.2 and t - m.nearAt > 14000 then
+                    local x, y, z = getCoords(p)
+                    if x then ncall("SET_ENTITY_COORDS_NO_OFFSET", m.ped, x + 1.0, y, z, false, false, false) end
+                end
+                if d > 2.2 then goTo(m, p, t, 1.0) return end
+                m.nearAt, s.bkBy = nil, nil
+                if s.swat then
+                    Polisi.op.cuffBy(s.ref, m.ped)
+                else
+                    H.cuff(s, m.ped, true)
+                    if not s.processed then takeCustody(u, m, s, t) end
+                end
+                return
+            end
+
+            if s.swat and s.st == "hold" then
+                -- ada sandera: kepung dan todong, jangan asal tembak
+                if d > 15.0 then goTo(m, p, t, 12.0) return end
+                aim(m, p, t)
+                s.ref.bkAimAt = s.ref.bkAimAt or t
+                if t - s.ref.bkAimAt > 8000 then Polisi.op.pressure(s.ref, m.ped) end
+                return
+            end
+            if s.swat then attack(m, p, t) return end
+
+            local def = C.call
+            if def.kind == "noise" or def.kind == "crash" then
+                if d > 3.0 then goTo(m, p, t, 2.0) return end
+                s.bkWarnAt = s.bkWarnAt or t
+                if t - s.bkWarnAt > 2000 then H.warnGroup(s, m.ped) end
+                return
+            end
+
+            -- tersangka yang belum bereaksi: kedatangan backup memicunya
+            if (def.kind == "holdup" or def.kind == "snatch") and not s.triggered and d < 25.0 then
+                s.triggered = true
+                if s.fate == "fight" then H.fightPlayer(s, m.ped)
+                elseif s.fate == "flee" then H.fleeFoot(s, m.ped)
+                else H.surrender(s, m.ped) end
+                return
+            end
+            if inCar(s) then
+                if d > 4.0 then goTo(m, s.veh, t, 3.0) else aim(m, p, t) end
+                return
+            end
+            if s.fate == "fight" or (POT.fireAuth and s.fate == "flee") then attack(m, p, t) return end
+            if d > 7.0 then
+                s.bkCloseAt = nil
+                goTo(m, p, t, 4.0)
+                return
+            end
+            aim(m, p, t)
+            if lead then
+                s.bkCloseAt = s.bkCloseAt or t
+                if t - s.bkCloseAt > 2500 then
+                    s.triggered, s.joined, s.bkCloseAt = true, true, nil
+                    if s.diehard and math.random() < 0.35 then
+                        H.fightPlayer(s, m.ped)
+                    else
+                        H.surrender(s, m.ped)
+                        notify("~g~[Backup] Tersangka dikepung dan menyerah.")
+                    end
+                end
+            end
+        end
+
+        local function copThink(u, me, t)
+            local list = targets()
+            local anyAlive, custody = false, false
+            for _, m in ipairs(u.crew) do
+                if alive(m.ped) then
+                    anyAlive = true
+                    if m.custody then custody = true end
+                end
+            end
+            if not anyAlive then u.phase = "dead" return end
+
+            -- tersangka kabur jauh / naik mobil lagi: naik mobil dan kejar
+            local v = u.vehs[1]
+            if not custody and v and exists(v) then
+                local tgt = nearestTarget(list, v)
+                if tgt and distBetween(v, entOf(tgt)) > 45.0 then mount(u, t) return end
+                if not tgt and vehOf(me) and distBetween(v, me) > 40.0 then mount(u, t) return end
+            end
+
+            local i = 0
+            for _, m in ipairs(u.crew) do
+                if alive(m.ped) then
+                    i = i + 1
+                    if m.custody then
+                        custodyTick(u, m, t)
+                    elseif #list > 0 then
+                        local s = list[((i - 1) % #list) + 1]
+                        handle(u, m, s, me, t, i <= #list)
+                    else
+                        order(m, "follow", t, 5000, function()
+                            ncall("TASK_FOLLOW_TO_OFFSET_OF_ENTITY", m.ped, me, (i % 2 == 0) and 1.6 or -1.6,
+                                -1.5 - i * 0.6, 0.0, 2.5, -1, 1.5, true)
+                        end)
+                    end
+                end
+            end
+            if #list > 0 or custody or C.phase == "enroute" or C.phase == "loading"
+                or (Polisi.op and Polisi.op.active()) then u.idleAt = nil
+            else u.idleAt = u.idleAt or t end
+            if u.idleAt and t - u.idleAt > 90000 then standDown(u) end
+        end
+
+        -- EMS / damkar / transport tahanan
+        local function supportThink(u, me, t)
+            local def = u.def
+            local busy = false
+            for i, m in ipairs(u.crew) do
+                if alive(m.ped) then
+                    if def.role == "transport" then
+                        if not m.custody then
+                            for _, s in ipairs(C.sus or {}) do
+                                if s.st == "cuffed" and not s.processed and exists(s.ped)
+                                    and not (s.bkBy and alive(s.bkBy.ped) and s.bkBy.custody == s)
+                                    and not (Polisi.tm and Polisi.tm.tr and Polisi.tm.tr.s == s) then
+                                    if distBetween(m.ped, s.ped) > 2.5 then
+                                        goTo(m, s.ped, t, 1.5)
+                                        busy = true
+                                    else
+                                        takeCustody(u, m, s, t)
+                                    end
+                                    break
+                                end
+                            end
+                        end
+                        if m.custody then
+                            busy = true
+                            custodyTick(u, m, t)
+                        end
+                    elseif def.role == "ems" then
+                        local hurt
+                        for _, s in ipairs(C.sus or {}) do
+                            if s.st == "dead" and s.ped and exists(s.ped) then hurt = s.ped break end
+                        end
+                        local tgt = hurt or me
+                        if distBetween(m.ped, tgt) > 2.5 then
+                            goTo(m, tgt, t, 1.5)
+                        else
+                            order(m, "medic" .. tostring(tgt), t, nil, function()
+                                ncall("TASK_START_SCENARIO_IN_PLACE", m.ped, "CODE_HUMAN_MEDIC_TEND_TO_DEAD", 0, true)
+                            end)
+                        end
+                        local hp, mx = num(ncall("GET_ENTITY_HEALTH", me), 0), num(ncall("GET_ENTITY_MAX_HEALTH", me), 0)
+                        if mx > 0 and hp < mx and distBetween(m.ped, me) < 4.0 then
+                            ncall("SET_ENTITY_HEALTH", me, mx, 0)
+                            notify("~g~[EMS] Paramedis merawat lukamu.")
+                        end
+                    elseif def.role == "fire" then
+                        local x, y, z = getCoords(m.ped)
+                        if x then ncall("STOP_FIRE_IN_RANGE", x, y, z, 30.0) end
+                        order(m, "fire", t, 15000, function()
+                            ncall("TASK_WANDER_IN_AREA", m.ped, x, y, z, 12.0, 2.0, 3.0)
+                        end)
+                    end
+                end
+            end
+            if not busy and t - u.arrAt > (def.role == "transport" and 45000 or 90000) then standDown(u) end
+        end
+
+        local function driveTick(u, me, px, py, pz, t)
+            local def = u.def
+            local v, drv = u.vehs[1], u.drivers[1]
+            if not (v and exists(v)) then u.phase = "dead" return end
+            if not alive(drv) then disembark(u, t) return end
+            local tgt = (def.role == "cop") and nearestTarget(targets(), v) or nil
+            local goal = tgt and entOf(tgt) or me
+            local d = distBetween(v, goal)
+
+            -- tertinggal terlalu jauh: unit dipindahkan ke belakang target
+            if d > 220.0 and t - (u.warpAt or u.goAt) > 12000 then
+                u.warpAt = t
+                local x, y, z = getCoords(goal)
+                if x then
+                    local h = math.rad(num(ncall("GET_ENTITY_HEADING", goal), 0.0))
+                    local wx, wy, wz = x + math.sin(h) * 60.0, y - math.cos(h) * 60.0, z
+                    local nx, ny, nz = nodeNear(wx, wy, wz)
+                    if nx then wx, wy, wz = nx, ny, nz end
+                    ncall("SET_ENTITY_COORDS_NO_OFFSET", v, wx, wy, wz + 0.8, false, false, false)
+                    ncall("SET_VEHICLE_ON_GROUND_PROPERLY", v)
+                end
+            end
+
+            local chasing = tgt and inCar(tgt) and not tgt.stopped
+            if chasing then
+                if t >= u.taskAt then
+                    u.taskAt = t + 4000
+                    ncall("SET_DRIVER_ABILITY", drv, 1.0)
+                    ncall("TASK_VEHICLE_CHASE", drv, tgt.ped)
+                    ncall("SET_PED_KEEP_TASK", drv, true)
+                end
+                -- menempel cukup lama: hadang dan hentikan kendaraan tersangka
+                if d < 22.0 then
+                    u.boxAt = u.boxAt or t
+                    if t - u.boxAt > 4000 then
+                        u.boxAt = nil
+                        tgt.stopped, tgt.stopAt = true, t
+                        ncall("TASK_VEHICLE_TEMP_ACTION", tgt.ped, tgt.veh, 27, 9000)
+                        ncall("SET_VEHICLE_FORWARD_SPEED", tgt.veh, 0.0)
+                        notify("~g~[Backup] " .. def.label .. " menghadang! Kendaraan tersangka berhenti.")
+                    end
+                else
+                    u.boxAt = nil
+                end
+                return
+            end
+
+            if t >= u.taskAt then
+                u.taskAt = t + 3500
+                local x, y, z = getCoords(goal)
+                if x then
+                    ncall("TASK_VEHICLE_DRIVE_TO_COORD", drv, v, x, y, z, 34.0, 0, ncall("GET_ENTITY_MODEL", v), 786603, 6.0, 1.0)
+                    ncall("SET_PED_KEEP_TASK", drv, true)
+                end
+            end
+            local waiting = (not tgt) and vehOf(me)
+            if d < 22.0 and not waiting then disembark(u, t)
+            elseif not tgt and t - u.goAt > 60000 and not waiting then disembark(u, t) end
+        end
+
+        local function airTick(u, me, t)
+            local list = targets()
+            local drv, v = u.drivers[1], u.vehs[1]
+            if t >= u.taskAt and alive(drv) then
+                u.taskAt = t + 8000
+                local tgt = v and nearestTarget(list, v)
+                ncall("TASK_HELI_CHASE", drv, tgt and entOf(tgt) or vehOf(me) or me, 0.0, -15.0, 35.0)
+            end
+            if u.def.gunner then
+                local foe
+                for _, s in ipairs(list) do
+                    if (s.st == "active" and (s.fate == "fight" or POT.fireAuth)) or (s.swat and s.st == "fight") then foe = s break end
+                end
+                if foe then
+                    for _, m in ipairs(u.crew) do
+                        if m.seat >= 0 and alive(m.ped) then attack(m, foe.ped, t) end
+                    end
+                end
+            end
+            if #list > 0 or C.phase == "enroute" or (Polisi.op and Polisi.op.active()) then u.idleAt = nil else u.idleAt = u.idleAt or t end
+            if u.idleAt and t - u.idleAt > 90000 then standDown(u) end
         end
 
         local function unitTick(u, me, px, py, pz, t)
@@ -11219,6 +11550,7 @@ local function createPolisi()
                 if ready then
                     if spawnUnit(u, me, px, py, pz) then
                         u.phase, u.goAt, u.taskAt = "go", t, 0
+                        for _, m in ipairs(u.crew) do m.unit = u end
                     else
                         dispatch("Unit " .. def.label .. " gagal dikerahkan.")
                         u.phase = "dead"
@@ -11235,76 +11567,36 @@ local function createPolisi()
             local anyVeh = false
             for _, v in ipairs(u.vehs) do if exists(v) then anyVeh = true end end
             if not anyVeh then u.phase = "dead"; return end
-            local tv = POT.pt and POT.pt.veh
-            if tv and not exists(tv) then tv = nil end
 
-            if u.phase == "go" then
-                if t >= u.taskAt then
-                    u.taskAt = t + (def.air and 8000 or 3500)
-                    for i, drv in pairs(u.drivers) do
-                        local v = u.vehs[i]
-                        if v and exists(drv) and exists(v) and not isDead(drv) then
-                            if def.air then
-                                local tgt = tv or vehOf(me) or me
-                                ncall("TASK_HELI_CHASE", drv, tgt, 0.0, -15.0, 35.0)
-                            elseif def.chase and tv then
-                                ncall("TASK_VEHICLE_CHASE", drv, tv)
-                            else
-                                local model = ncall("GET_ENTITY_MODEL", v)
-                                ncall("TASK_VEHICLE_DRIVE_TO_COORD", drv, v, px, py, pz, 34.0, 0, model, 786603, 6.0, 1.0)
-                            end
-                            ncall("SET_PED_KEEP_TASK", drv, true)
-                        end
-                    end
+            if def.air then
+                airTick(u, me, t)
+            elseif def.elite and u.phase == "go" then
+                -- dua mobil ELITE: mobil kedua ikut mengejar target yang sama
+                local tgt = nearestTarget(targets(), me)
+                local v2, d2 = u.vehs[2], u.drivers[2]
+                if tgt and inCar(tgt) and v2 and alive(d2) and t >= u.taskAt then
+                    ncall("TASK_VEHICLE_CHASE", d2, tgt.ped)
                 end
-                if def.air then
-                    if def.gunner and t - u.goAt > 6000 then
-                        u.phase = "hover"
+                driveTick(u, me, px, py, pz, t)
+            elseif u.phase == "go" then
+                driveTick(u, me, px, py, pz, t)
+            elseif u.phase == "mount" then
+                local all = true
+                for _, m in ipairs(u.crew) do
+                    if alive(m.ped) and not truthy(ncall("IS_PED_IN_VEHICLE", m.ped, m.veh, false)) then all = false end
+                end
+                if all or t - u.mountAt > 7000 then
+                    if not all then
                         for _, m in ipairs(u.crew) do
-                            if m.seat >= 0 and exists(m.ped) and not isDead(m.ped) then
-                                ncall("TASK_COMBAT_HATED_TARGETS_AROUND_PED", m.ped, 80.0, 0)
-                            end
+                            if alive(m.ped) then ncall("SET_PED_INTO_VEHICLE", m.ped, m.veh, m.seat) end
                         end
                     end
-                elseif not (def.chase and tv) then
-                    local lead = u.vehs[1]
-                    if distBetween(lead, me) < 22.0 or t - u.goAt > 50000 then arrive(u, t) end
+                    u.phase, u.goAt, u.taskAt = "go", t, 0
                 end
-            elseif u.phase == "hover" then
-                if t >= u.taskAt then
-                    u.taskAt = t + 8000
-                    local drv = u.drivers[1]
-                    if drv and exists(drv) and not isDead(drv) then
-                        ncall("TASK_HELI_CHASE", drv, tv or vehOf(me) or me, 0.0, -15.0, 35.0)
-                    end
-                end
-            elseif u.phase == "arrived" then
-                if not u.acted and t - u.arrAt > 2500 then
-                    u.acted = true
-                    for _, m in ipairs(u.crew) do
-                        if exists(m.ped) and not isDead(m.ped) then
-                            if def.role == "cop" then
-                                ncall("SET_PED_COMBAT_ATTRIBUTES", m.ped, 5, true)
-                                ncall("TASK_COMBAT_HATED_TARGETS_AROUND_PED", m.ped, 60.0, 0)
-                            elseif def.role == "ems" then
-                                ncall("TASK_START_SCENARIO_IN_PLACE", m.ped, "CODE_HUMAN_MEDIC_TEND_TO_DEAD", 0, true)
-                            elseif def.role == "fire" then
-                                ncall("TASK_START_SCENARIO_IN_PLACE", m.ped, "WORLD_HUMAN_STAND_IMPATIENT", 0, true)
-                            elseif def.role == "transport" then
-                                ncall("TASK_START_SCENARIO_IN_PLACE", m.ped, "WORLD_HUMAN_GUARD_STAND", 0, true)
-                            end
-                        end
-                    end
-                    if def.role == "ems" then
-                        local hp, mx = num(ncall("GET_ENTITY_HEALTH", me), 0), num(ncall("GET_ENTITY_MAX_HEALTH", me), 0)
-                        if mx > 0 and hp < mx then
-                            ncall("SET_ENTITY_HEALTH", me, mx, 0)
-                            notify("~g~[EMS] Paramedis merawat lukamu.")
-                        end
-                    end
-                end
-                if C.phase ~= "scene" and C.phase ~= "enroute" and t - u.arrAt > 75000 then standDown(u) end
-                if t - u.arrAt > 480000 then standDown(u) end
+            elseif u.phase == "engage" then
+                if t < (u.nextThink or 0) then return end
+                u.nextThink = t + 400
+                if def.role == "cop" then copThink(u, me, t) else supportThink(u, me, t) end
             end
         end
         local function unitsTick(me, px, py, pz, t)
@@ -11316,21 +11608,6 @@ local function createPolisi()
                     if t - POT.lastErrAt > 3000 then POT.lastErrAt = t; notify("~r~[Backup] error: " .. tostring(err)) end
                 end
                 if u.phase == "dead" then table.remove(POT.units, i) end
-            end
-        end
-
-        -- SASPA: tahanan yang sudah diborgol dibawa
-        local function transportTick(me, t)
-            local u = POT.transport
-            if not u then return end
-            if u.phase == "dead" then POT.transport = nil; return end
-            if u.phase ~= "arrived" or t - u.arrAt < 4000 then return end
-            for _, s in ipairs(C.sus or {}) do
-                if s.st == "cuffed" and not s.hid and exists(s.ped) then
-                    s.hid = true
-                    hideEntity(s.ped)
-                    notify("~b~[SASPA] Tahanan dibawa ke penjara.")
-                end
             end
         end
 
@@ -11378,8 +11655,7 @@ local function createPolisi()
             local rows, t = {}, now()
             for _, u in ipairs(UNITS) do
                 local st
-                if u.elite and not (POT.pt and POT.pLevel >= 3) then st = "terkunci"
-                elseif t < (POT.cool[u.id] or 0) then st = math.ceil((POT.cool[u.id] - t) / 1000) .. "d"
+                if t < (POT.cool[u.id] or 0) then st = math.ceil((POT.cool[u.id] - t) / 1000) .. "d"
                 else st = "siap" end
                 rows[#rows + 1] = { label = u.label, status = st, id = u.id }
             end
@@ -11413,28 +11689,21 @@ local function createPolisi()
         end
         local function menuTick(me, px, py, pz, t)
             local E = Polisi.ext
+            if not POT.menu then return end
             -- Atas/Bawah dipakai untuk menu: matikan aksi asli (HP / roda karakter) supaya bisa dibaca
             ncall("DISABLE_CONTROL_ACTION", 0, 172, true)
             ncall("DISABLE_CONTROL_ACTION", 0, 173, true)
             ncall("DISABLE_CONTROL_ACTION", 0, 27, true)
             ncall("DISABLE_CONTROL_ACTION", 0, 19, true)
-            if not POT.menu then
-                if (E and E.busy and E.busy()) or state.menuOpen or state.swap or C.phase == "offer" then return end
-                local up, down = rawPressed(172), rawPressed(173)
-                if not (up or down) then return end
-                if t < (POT.jamUntil or 0) then notify("~r~[Radio] Sinyal terganggu!"); return end
-                POT.menu, POT.cur = up and "radio" or "backup", 1
-                return
-            end
             local rows
             if POT.menu == "radio" then rows = RADIO else rows = backupRows() end
             local n = #rows
             if POT.cur > n then POT.cur = n end
-            lockCtrls({ 172, 173, 201, 200 })
+            lockCtrls({ 172, 173, 174, 175, 201, 200 })
             for _, c in ipairs({ 140, 141, 142, 24, 25, 257 }) do ncall("DISABLE_CONTROL_ACTION", 0, c, true) end
             drawMenuPanel(POT.menu == "radio" and "RADIO DISPATCH" or "MINTA BACKUP", rows,
-                "Atas/Bawah  X: pilih  Bulat: tutup")
-            if rawPressed(200) or rawPressed(177) then
+                "Atas/Bawah  Kanan: pilih  Kiri: kembali")
+            if rawPressed(174) or rawPressed(200) or rawPressed(177) then
                 if POT.menu == "backup" and POT.back == "radio" then POT.menu, POT.cur, POT.back = "radio", 1, nil
                 else POT.menu, POT.back = nil, nil end
                 return
@@ -11445,7 +11714,7 @@ local function createPolisi()
             elseif rawPressed(173) then
                 POT.cur = POT.cur + 1
                 if POT.cur > n then POT.cur = 1 end
-            elseif rawPressed(201) or rawPressed(191) then
+            elseif rawPressed(175) then
                 local r = rows[POT.cur]
                 if POT.menu == "radio" then
                     if r.sub then
@@ -11460,6 +11729,11 @@ local function createPolisi()
                     POT.request(r.id, false)
                 end
             end
+        end
+
+        function POT.openMenu(name)
+            if now() < (POT.jamUntil or 0) then notify("~r~[Radio] Sinyal terganggu!"); return end
+            POT.menu, POT.cur, POT.back = name, 1, nil
         end
 
         ------------------------------------------------------------
@@ -11544,7 +11818,7 @@ local function createPolisi()
             end
             if POT.hackVeh and exists(POT.hackVeh) then ncall("SET_VEHICLE_ENGINE_ON", POT.hackVeh, true, true, true) end
             POT.units, POT.cool, POT.vcol = {}, {}, {}
-            POT.menu, POT.back, POT.panel, POT.transport, POT.hackVeh = nil, nil, nil, nil, nil
+            POT.menu, POT.back, POT.panel, POT.hackVeh = nil, nil, nil, nil
             POT.fireAuth, POT.code3, POT.damage = false, false, 0
             POT.pt, POT.pLevel, POT.pStart = nil, 0, 0
         end
@@ -11563,7 +11837,6 @@ local function createPolisi()
             safe("unit", unitsTick, me, px, py, pz, t)
             safe("kejar", pursuitTick, me, px, py, pz, t)
             safe("hack", hackTick, me, t)
-            safe("tahanan", transportTick, me, t)
         end
 
         -- pasang di hook divisi (onFinish / reset) tanpa mengubah kodenya
@@ -11588,6 +11861,7 @@ local function createPolisi()
         lingerAdd = lingerAdd, finishCall = finishCall, drawRect = drawRect, drawText = drawText,
         UI = UI, CALLS = CALLS, ped = ped, showCallBlip = showCallBlip,
         LOC_STREET = LOC_STREET, LOC_GANG = LOC_GANG, LOC_ROAD = LOC_ROAD,
+        cuff = cuff, surrender = surrender, fightPlayer = fightPlayer, fleeFoot = fleeFoot, warnGroup = warnGroup,
     })
 
     ----------------------------------------------------------------
@@ -11775,7 +12049,7 @@ local function createPolisi()
             if best.over and not HW.flagged[best.veh] then
                 HW.flagged[best.veh] = { kmh = best.kmh, plate = best.plate, at = t }
                 HW.stats.flag = HW.stats.flag + 1
-                notify("~r~[Radar] " .. best.plate .. " " .. best.kmh .. " km/j (batas " .. HW.limit .. "). Sirine + D-pad KIRI = menepikan.")
+                notify("~r~[Radar] " .. best.plate .. " " .. best.kmh .. " km/j (batas " .. HW.limit .. "). Sirine lalu D-pad KANAN = menepikan.")
                 ncall("PLAY_SOUND_FRONTEND", -1, "TIMER_STOP", "HUD_MINI_GAME_SOUNDSET", true)
             elseif best.over then
                 local f = HW.flagged[best.veh]
@@ -11791,7 +12065,7 @@ local function createPolisi()
             if L and exists(L.veh) then
                 drawTextC(L.plate .. "   " .. L.kmh .. " km/j", 0.105, 0.385, 0.36,
                     red and 255 or 120, red and 70 or 255, red and 70 or 120, 240)
-                drawTextC(red and "PELANGGAR - sirine + D-pad KIRI" or ("Batas " .. HW.limit .. " km/j"),
+                drawTextC(red and "PELANGGAR - sirine + D-pad KANAN" or ("Batas " .. HW.limit .. " km/j"),
                     0.105, 0.408, 0.28, 255, 255, 255, 220)
             else
                 drawTextC("Siaga  -  batas " .. HW.limit .. " km/j", 0.105, 0.388, 0.30, 200, 200, 200, 220)
@@ -11961,7 +12235,7 @@ local function createPolisi()
             ncall("CLEAR_PED_TASKS_IMMEDIATELY", g.ped)
             ncall("TASK_HANDS_UP", g.ped, -1, me, -1, false)
             ncall("PLAY_PED_AMBIENT_SPEECH_NATIVE", g.ped, "GENERIC_FRIGHTENED_HIGH", "SPEECH_PARAMS_FORCE_SHOUTED")
-            notify("~y~[SWAT] Seorang pelaku menyerah. Dekati + X untuk memborgol.")
+            notify("~y~[SWAT] Seorang pelaku menyerah. Dekati + D-pad Kanan untuk memborgol.")
         end
         local function gunCuff(g, me)
             if not exists(g.ped) then return end
@@ -12023,7 +12297,7 @@ local function createPolisi()
                 for _, g in ipairs(SW.gun) do
                     if g.st == "hold" and (g.diehard or math.random() < 0.5) then gunFight(g, me) end
                 end
-                notify("~r~[SWAT] Penyandera sadar kehadiranmu! Batas waktu dimulai. X = negosiasi (jarak 6-45 m).")
+                notify("~r~[SWAT] Penyandera sadar kehadiranmu! Batas waktu dimulai. D-pad Kanan = negosiasi (jarak 6-45 m).")
             else
                 for _, g in ipairs(SW.gun) do
                     if g.st == "hold" then gunFight(g, me) end
@@ -12142,7 +12416,7 @@ local function createPolisi()
             SW.def, SW.loc = def, pick(def.locs)
             SW.offerAt = t + 20000
             SW.phase = "offer"
-            notify("~r~[DISPATCH SWAT] Kode 3 - " .. def.title .. " di " .. SW.loc.name .. ". D-pad KANAN terima / KIRI tolak.")
+            notify("~r~[DISPATCH SWAT] Kode 3 - " .. def.title .. " di " .. SW.loc.name .. ". Tekan D-pad KANAN untuk terima / tolak.")
         end
 
         ---------------- HUD ----------------
@@ -12281,41 +12555,39 @@ local function createPolisi()
                     1.4, 1.4, 1.0, 255, 40, 40, 150, false, false, 2, false, nil, nil, false)
                 local d = dist3(px, py, pz, B.x, B.y, B.z)
                 if d < id then ik, io, id = "defuse", B, d end
-                if ik ~= "defuse" then B.prog = math.max(0, (B.prog or 0) - dt * 2) end
+                B.prog = math.max(0, (B.prog or 0) - dt * 2)
             end
-            if ik then
-                lockCtrls({ 201 })
-                if ik == "cuff" then
-                    drawHelpText("~INPUT_FRONTEND_ACCEPT~ Borgol pelaku")
-                    if ctrlPressed(201) then gunCuff(io, me) end
-                elseif ik == "free" then
-                    drawHelpText("~INPUT_FRONTEND_ACCEPT~ Bebaskan sandera")
-                    if ctrlPressed(201) then freeHostage(io, me) end
+            -- penjinakan berjalan otomatis selama tetap dekat paket
+            if B and B.st == "armed" and B.defusing then
+                if dist3(px, py, pz, B.x, B.y, B.z) > 2.7 then
+                    B.defusing, B.prog = false, 0
+                    notify("~y~[SWAT] Penjinakan batal, kamu menjauh.")
                 else
-                    drawHelpText("TAHAN ~INPUT_FRONTEND_ACCEPT~ untuk menjinakkan paket")
-                    if truthy(ncall("IS_DISABLED_CONTROL_PRESSED", 0, 201)) then
-                        io.prog = (io.prog or 0) + dt
-                    else
-                        io.prog = math.max(0, (io.prog or 0) - dt * 2)
-                    end
-                    local frac = math.min(1.0, io.prog / 4500.0)
+                    B.prog = (B.prog or 0) + dt * 3   -- imbangi pengurangan progres di atas
+                    local frac = math.min(1.0, B.prog / 4500.0)
                     drawRect(0.5, 0.86, 0.204, 0.020, 0, 0, 0, 170)
                     drawRect(0.5 - 0.1 + 0.1 * frac, 0.86, 0.2 * frac, 0.014, 255, 200, 40, 230)
-                    if io.prog >= 4500 then
-                        io.st = "defused"
+                    if B.prog >= 4500 then
+                        B.st = "defused"
                         notify("~g~[SWAT] Paket berhasil dijinakkan.")
                         hideBlip("opBlipBomb")
                     end
                 end
-            elseif def.kind == "hostage" and SW.alertAt and SW.neg > 0 and gunHold > 0 then
+            end
+            if ik == "cuff" then
+                Polisi.im.add("sw_cuff", 10, "Borgol pelaku", function() gunCuff(io, me) end)
+            elseif ik == "free" then
+                Polisi.im.add("sw_free", 10, "Bebaskan sandera", function() freeHostage(io, me) end)
+            elseif ik == "defuse" and not io.defusing then
+                Polisi.im.add("sw_bomb", 10, "Jinakkan paket", function() io.defusing = true end)
+            end
+            if def.kind == "hostage" and SW.alertAt and SW.neg > 0 and gunHold > 0 then
                 local nd = 1e9
                 for _, g in ipairs(SW.gun) do
                     if g.st == "hold" and exists(g.ped) then nd = math.min(nd, distBetween(me, g.ped)) end
                 end
                 if nd >= 6.0 and nd <= 45.0 then
-                    lockCtrls({ 201 })
-                    drawHelpText("~INPUT_FRONTEND_ACCEPT~ Negosiasi (sisa " .. SW.neg .. ")")
-                    if ctrlPressed(201) then
+                    Polisi.im.add("sw_nego", 20, "Negosiasi (sisa " .. SW.neg .. ")", function()
                         SW.neg = SW.neg - 1
                         SW.deadlineAt = SW.deadlineAt + 35000
                         notify("~b~[SWAT] Negosiasi: waktu bertambah 35 detik.")
@@ -12324,7 +12596,7 @@ local function createPolisi()
                                 if g.st == "hold" and exists(g.ped) then gunSurrender(g, me); break end
                             end
                         end
-                    end
+                    end)
                 end
             end
 
@@ -12383,31 +12655,31 @@ local function createPolisi()
                     return
                 end
                 local left = math.max(0, math.floor((SW.offerAt - t) / 1000))
-                lockCtrls({ 174, 175 })
-                drawHelpText("~INPUT_FRONTEND_RIGHT~ Terima   ~INPUT_FRONTEND_LEFT~ Tolak   (" .. left .. "d)  "
-                    .. SW.def.title .. " - " .. SW.loc.name)
-                if ctrlPressed(175) then
-                    SW.phase = "enroute"
-                    SW.neg, SW.alertAt = 3, nil
-                    setBlip("opBlipSwat", SW.loc.x, SW.loc.y, SW.loc.z, 1, "TKP SWAT: " .. SW.def.title, true)
-                    notify("~g~[SWAT] Operasi diterima. Menuju TKP: " .. SW.loc.name)
-                elseif ctrlPressed(174) or t >= SW.offerAt then
+                Polisi.im.hint("~INPUT_FRONTEND_RIGHT~ Operasi SWAT (" .. left .. "d): " .. SW.def.title .. " - " .. SW.loc.name)
+                local function decline()
                     notify("~y~[SWAT] Operasi ditolak.")
                     SW.phase, SW.def, SW.loc = "idle", nil, nil
                     SW.nextAt = t + 90000
                 end
+                Polisi.im.add("sw_ok", 1, "Terima operasi", function()
+                    if SW.phase ~= "offer" then return end
+                    SW.phase = "enroute"
+                    SW.neg, SW.alertAt = 3, nil
+                    setBlip("opBlipSwat", SW.loc.x, SW.loc.y, SW.loc.z, 1, "TKP SWAT: " .. SW.def.title, true)
+                    notify("~g~[SWAT] Operasi diterima. Menuju TKP: " .. SW.loc.name)
+                end)
+                Polisi.im.add("sw_no", 2, "Tolak operasi", decline)
+                if t >= SW.offerAt then decline() end
             elseif ph == "enroute" then
-                lockCtrls({ 174 })
                 ncall("REQUEST_COLLISION_AT_COORD", SW.loc.x, SW.loc.y, SW.loc.z)
                 drawTextC("KODE 3  " .. SW.def.title .. "  -  " .. math.floor(dist3(px, py, pz, SW.loc.x, SW.loc.y, SW.loc.z)) .. " m",
                     0.5, 0.060, 0.30, 255, 90, 90, 235)
-                if ctrlPressed(174) then
+                Polisi.im.add("sw_batal", 60, "Batalkan operasi SWAT", function()
                     notify("~y~[SWAT] Operasi dibatalkan.")
                     swBlipsOff()
                     SW.phase, SW.def, SW.loc = "idle", nil, nil
                     SW.nextAt = t + 90000
-                    return
-                end
+                end)
                 if dist3(px, py, pz, SW.loc.x, SW.loc.y, SW.loc.z) <= 130.0 then
                     notify("~b~[SWAT] Memuat TKP...")
                     startLoading()
@@ -12451,6 +12723,25 @@ local function createPolisi()
                 OP.lastErrAt = now()
                 notify("~r~[Operasi/" .. tag .. "] error: " .. tostring(err))
             end
+        end
+        -- pelaku operasi SWAT yang boleh ditangani backup
+        function OP.hostiles()
+            local out = {}
+            if SW.phase ~= "scene" or not SW.alertAt then return out end
+            for _, g in ipairs(SW.gun) do
+                if g.st == "fight" or g.st == "surrender" or g.st == "hold" then
+                    out[#out + 1] = { ped = g.ped, st = g.st, ref = g }
+                end
+            end
+            return out
+        end
+        -- penyandera yang dikepung backup: yang tidak nekat akhirnya menyerah
+        function OP.pressure(g, cop)
+            if g.st == "hold" and not g.diehard then gunSurrender(g, cop) end
+        end
+        function OP.active() return SW.phase ~= "idle" and SW.phase ~= "offer" and SW.phase ~= "wrap" end
+        function OP.cuffBy(g, cop)
+            gunCuff(g, cop)
         end
         function OP.reset()
             hwReset()
@@ -12496,6 +12787,95 @@ local function createPolisi()
     ----------------------------------------------------------------
     -- LOGIKA PER FRAME (tanpa while / WAIT)
     ----------------------------------------------------------------
+    ----------------------------------------------------------------
+    -- MENU INTERAKSI  -> Polisi.im
+    --   Satu tombol untuk semua: D-pad KANAN. Tiap sistem mendaftarkan aksinya tiap frame.
+    --   Di dalam menu: Atas/Bawah = pindah, Kanan = pilih, Kiri/Bulat = tutup.
+    --   prio < 40 = aksi kontekstual (petunjuk tombol ditampilkan); >= 40 = aksi umum.
+    ----------------------------------------------------------------
+    Polisi.im = (function()
+        local IM = { items = {}, open = false, cur = 1, curId = nil, busy = false, tip = nil }
+
+        local function subMenuOpen()
+            return (state.menuOpen
+                or (Polisi.pot and Polisi.pot.menu)
+                or (Polisi.tm and Polisi.tm.open)
+                or (Polisi.tl and Polisi.tl.busy and Polisi.tl.busy())
+                or (Polisi.ext and Polisi.ext.menu)) and true or false
+        end
+        local function pressed(c)
+            return truthy(ncall("IS_DISABLED_CONTROL_JUST_PRESSED", 0, c))
+        end
+        local function block(list)
+            for _, c in ipairs(list) do ncall("DISABLE_CONTROL_ACTION", 0, c, true) end
+        end
+
+        function IM.add(id, prio, label, fn)
+            IM.items[#IM.items + 1] = { id = id, prio = prio, label = label, fn = fn }
+        end
+        function IM.hint(text) IM.tip = text end
+        function IM.begin()
+            IM.items, IM.tip = {}, nil
+            IM.busy = subMenuOpen()   -- tombol yang menutup sub-menu tidak boleh membuka menu ini lagi
+        end
+        function IM.tick()
+            if not state.onDuty or state.swap then IM.open = false return end
+            block({ 74, 175 })   -- lampu kendaraan tidak ikut menyala
+            if IM.busy or subMenuOpen() then IM.open = false return end
+
+            if Polisi.pot then
+                IM.add("radio", 50, "Radio dispatch >", function() Polisi.pot.openMenu("radio") end)
+                IM.add("backup", 51, "Minta backup >", function() Polisi.pot.openMenu("backup") end)
+            end
+            local list = IM.items
+            table.sort(list, function(a, b) return a.prio < b.prio end)
+            if #list == 0 then IM.open = false return end
+
+            if not IM.open then
+                if IM.tip then
+                    drawHelpText(IM.tip)
+                elseif list[1].prio < 40 then
+                    drawHelpText("~INPUT_FRONTEND_RIGHT~ " .. list[1].label)
+                end
+                if pressed(175) then IM.open, IM.cur, IM.curId = true, 1, list[1].id end
+                return
+            end
+
+            block({ 172, 173, 174, 27, 19, 85, 200, 24, 25, 140, 141, 142, 257 })
+            local n = #list
+            for i, it in ipairs(list) do
+                if it.id == IM.curId then IM.cur = i break end
+            end
+            if IM.cur > n then IM.cur = n end
+            if pressed(173) then IM.cur = IM.cur % n + 1
+            elseif pressed(172) then IM.cur = (IM.cur - 2) % n + 1 end
+            IM.curId = list[IM.cur].id
+
+            local W, cx = 0.25, 0.862
+            local left, rowH, y = cx - W / 2, 0.032, UI.top
+            drawRect(cx, y + UI.headerH / 2, W, UI.headerH, 0, 120, 255, 230)
+            drawText("INTERAKSI POLISI", left + 0.008, y + UI.headerH / 2 - 0.016, 0.42, 255, 255, 255, 255)
+            y = y + UI.headerH
+            for i, it in ipairs(list) do
+                local cy, sel = y + rowH / 2, (i == IM.cur)
+                local bg, fg = sel and 255 or 0, sel and 0 or 255
+                drawRect(cx, cy, W, rowH, bg, bg, bg, sel and 235 or 170)
+                drawText(it.label, left + 0.008, cy - 0.013, 0.33, fg, fg, fg, 255)
+                y = y + rowH
+            end
+            drawRect(cx, y + UI.footerH / 2, W, UI.footerH, 20, 20, 20, 220)
+            drawText("Atas/Bawah  Kanan: pilih  Kiri: tutup", left + 0.008, y + UI.footerH / 2 - 0.012, 0.27, 200, 200, 200, 255)
+
+            if pressed(174) or pressed(200) or pressed(177) then
+                IM.open = false
+            elseif pressed(175) then
+                IM.open = false
+                list[IM.cur].fn()
+            end
+        end
+        return IM
+    end)()
+
     local function blockMenuKeys()
         for _, c in ipairs({ 172, 27, 24, 257, 140, 141, 142, 263, 264 }) do
             ncall("DISABLE_CONTROL_ACTION", 0, c, true)
@@ -12556,7 +12936,9 @@ local function createPolisi()
         drawDutyMarker()
         if d <= INTERACT_DIST then
             -- Matikan aksi asli dulu (termasuk panah atas = HP), lalu baca lewat IS_DISABLED_CONTROL_JUST_PRESSED.
-            for _, c in ipairs({ CTRL_INTERACT, CTRL_NEXT, CTRL_PREV, CTRL_UP, CTRL_DOWN, CTRL_CONFIRM, CTRL_CONFIRM2, CTRL_BACK, CTRL_BACK2, 21, 22 }) do
+            local keys = state.menuOpen and { CTRL_NEXT, CTRL_PREV, CTRL_UP, CTRL_DOWN, CTRL_BACK, CTRL_BACK2, 27, 19 }
+                or (state.onDuty and {} or { CTRL_NEXT })
+            for _, c in ipairs(keys) do
                 ncall("DISABLE_CONTROL_ACTION", 0, c, true)
             end
             local function pressed(c)
@@ -12567,13 +12949,10 @@ local function createPolisi()
                 drawHelpText("Mengganti karakter...")
                 return
             end
-            -- ON DUTY: hanya tombol OFF DUTY (E), tanpa menu
+            -- ON DUTY: OFF DUTY lewat menu interaksi
             if state.onDuty then
                 state.menuOpen = false
-                drawHelpText("~INPUT_FRONTEND_ACCEPT~ OFF DUTY")
-                if pressed(CTRL_INTERACT) then
-                    toggleDuty(pedEntity)
-                end
+                Polisi.im.add("offduty", 16, "OFF DUTY", function() toggleDuty(pedEntity) end)
                 return
             end
             -- OFF DUTY, menu tertutup: hanya petunjuk panah kanan
@@ -12591,7 +12970,7 @@ local function createPolisi()
                 moveCursor(1)
             elseif pressed(CTRL_UP) then
                 moveCursor(-1)
-            elseif pressed(CTRL_CONFIRM) or pressed(CTRL_CONFIRM2) then
+            elseif pressed(CTRL_NEXT) then
                 confirmCursor(pedEntity)
                 state.menuOpen = false
             elseif pressed(CTRL_PREV) or pressed(CTRL_BACK) or pressed(CTRL_BACK2) then
@@ -12604,7 +12983,11 @@ local function createPolisi()
     ----------------------------------------------------------------
     -- Velora memanggil onFrame() sendiri tiap frame -- JANGAN bikin loop manual.
     function P.hubOnFrame()
-        local ok, err = pcall(tick)
+        local ok, err = pcall(function()
+            Polisi.im.begin()
+            tick()
+            Polisi.im.tick()
+        end)
         if ok then
             state.errorCount = 0
             return
