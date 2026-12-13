@@ -110,8 +110,8 @@ function HideBar_Set(on) HIDE_BAR.Enabled = on and true or false end
 -- sambung ke hook yang sudah ada supaya script lain tidak tertimpa
 local prevOnFrame = onFrame
 function onFrame()
+    pcall(hideBarTick)   -- duluan: tetap jalan walau script lain error di frame ini
     if prevOnFrame then prevOnFrame() end
-    pcall(hideBarTick)
 end
 
 local prevOnShutdown = onShutdown
