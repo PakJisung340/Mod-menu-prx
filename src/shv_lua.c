@@ -333,6 +333,98 @@ static int l_call(lua_State *l)
     return push_ret(l, rk[0], r);
 }
 
+/* ---------------- CATATAN CRASH (SHV_DIR/crash.log) ----------------
+ * Crash game mematikan seluruh proses, jadi tidak bisa "ditangkap" dari script. Caranya: catat SEBELUM
+ * memanggil native yang memuat/membuat model, ped, kendaraan, objek, atau map, lalu catat "ok" setelahnya.
+ * Setiap baris langsung ditutup ke disk. */
+enum { W_HEX0, W_HEX1, W_HEX2, W_STR0 };
+static struct { const char *name; int kind; uint64_t va; } g_watch[] = {
+    { "REQUEST_MODEL", W_HEX0, 0 }, { "CREATE_VEHICLE", W_HEX0, 0 }, { "CREATE_PED", W_HEX1, 0 },
+    { "CREATE_PED_INSIDE_VEHICLE", W_HEX2, 0 }, { "CREATE_OBJECT", W_HEX0, 0 },
+    { "CREATE_OBJECT_NO_OFFSET", W_HEX0, 0 }, { "SET_PLAYER_MODEL", W_HEX1, 0 },
+    { "REQUEST_WEAPON_ASSET", W_HEX0, 0 }, { "GIVE_WEAPON_TO_PED", W_HEX1, 0 },
+    { "REQUEST_IPL", W_STR0, 0 }, { "REMOVE_IPL", W_STR0, 0 }, { "REQUEST_ANIM_DICT", W_STR0, 0 },
+    { "REQUEST_STREAMED_TEXTURE_DICT", W_STR0, 0 }, { "REQUEST_SCALEFORM_MOVIE", W_STR0, 0 },
+    { "REQUEST_NAMED_PTFX_ASSET", W_STR0, 0 },
+};
+#define N_WATCH ((int)(sizeof g_watch / sizeof g_watch[0]))
+#define N_MODEL_NAMES 256
+static struct { uint32_t hash; char name[40]; } g_models[N_MODEL_NAMES];
+static unsigned g_model_next;
+static uint64_t g_hashkey_va;
+static uint32_t g_seen[64], g_seen_next, g_now_ms;
+
+static uint64_t velora_va(const char *name)
+{
+    size_t n = strlen(name);
+    for (const char *p = VELORA_NAMES; (p = strstr(p, name)) != NULL; p += n)
+        if ((p == VELORA_NAMES || p[-1] == '\n') && p[n] == ' ') return strtoull(p + n + 1, NULL, 16);
+    return 0;
+}
+
+static void watch_init(void)
+{
+    for (int i = 0; i < N_WATCH; i++) g_watch[i].va = velora_va(g_watch[i].name);
+    g_hashkey_va = velora_va("GET_HASH_KEY");
+}
+
+static const char *model_name(uint32_t h)
+{
+    for (int i = 0; i < N_MODEL_NAMES; i++) if (g_models[i].hash == h && g_models[i].name[0]) return g_models[i].name;
+    return "?";
+}
+
+static void remember_model(uint32_t h, const char *s)
+{
+    if (!h || !s || model_name(h)[0] != '?') return;
+    unsigned i = g_model_next++ % N_MODEL_NAMES;
+    g_models[i].hash = h;
+    snprintf(g_models[i].name, sizeof g_models[i].name, "%s", s);
+}
+
+/* return 1 kalau baris "mulai" ditulis (supaya pemanggil menulis "ok") */
+static int watch_before(uint64_t va, const uint64_t *args, int n)
+{
+    for (int i = 0; i < N_WATCH; i++) {
+        if (!va || g_watch[i].va != va) continue;
+        int k = g_watch[i].kind, a = (k == W_HEX1) ? 1 : (k == W_HEX2) ? 2 : 0;
+        char what[96], line[192];
+        if (n <= a) return 0;
+        if (k == W_STR0) snprintf(what, sizeof what, "%s", args[0] ? (const char *)(uintptr_t)args[0] : "(null)");
+        else snprintf(what, sizeof what, "0x%08X (%s)", (unsigned)(uint32_t)args[a], model_name((uint32_t)args[a]));
+        /* REQUEST_* sering diulang tiap frame: cukup sekali */
+        if (!strncmp(g_watch[i].name, "REQUEST_", 8)) {
+            uint32_t key = 2166136261u;
+            for (const char *c = what; *c; c++) key = (key ^ (unsigned char)*c) * 16777619u;
+            key = (key ^ (uint32_t)i) * 16777619u;
+            for (int j = 0; j < 64; j++) if (g_seen[j] == key) return 0;
+            g_seen[g_seen_next++ % 64] = key;
+        }
+        snprintf(line, sizeof line, "[%u] mulai %s %s", (unsigned)g_now_ms, g_watch[i].name, what);
+        plat_crashlog(line);
+        return 1;
+    }
+    return 0;
+}
+
+static int l_crashlog(lua_State *l)
+{
+    char line[256];
+    snprintf(line, sizeof line, "[%u] %s", (unsigned)g_now_ms, luaL_checkstring(l, 1));
+    plat_crashlog(line);
+    return 0;
+}
+
+/* native.meminfo() -> flex_bebas_byte, direct_blok_bebas_byte */
+static int l_meminfo(lua_State *l)
+{
+    long long f, d;
+    plat_meminfo(&f, &d);
+    lua_pushinteger(l, (lua_Integer)f);
+    lua_pushinteger(l, (lua_Integer)d);
+    return 2;
+}
+
 /* Velora.invoke(alamat, "void"|"bool"|"int"|"float"|"vector3"|"string", ...): sama dengan loader Velora. */
 static int l_invoke(lua_State *l)
 {
@@ -348,10 +440,14 @@ static int l_invoke(lua_State *l)
     else if (!strcmp(rt, "vector3")) rk = 'v';
     else if (!strcmp(rt, "string")) rk = 's';
     marshal_args(l, 3, n, args);
+    int logged = watch_before(va, args, n);
     if (shv_call_va(va, args, (uint32_t)n, r) != 0) {
         char m[64]; snprintf(m, sizeof m, "alamat 0x%llX bukan handler native terdaftar", (unsigned long long)va);
         return luaL_error(l, "%s", m);
     }
+    if (logged) plat_crashlog("  ok");
+    if (va == g_hashkey_va && va && n >= 1 && args[0])
+        remember_model((uint32_t)r[0], (const char *)(uintptr_t)args[0]);
     return push_ret(l, rk, r);
 }
 
@@ -398,10 +494,11 @@ int shv_lua_init(void)
     static const luaL_Reg nat[] = {
         { "call", l_call }, { "invoke", l_invoke }, { "alloc", l_alloc }, { "free", l_free },
         { "peek", l_peek }, { "poke", l_poke }, { "joaat", l_joaat }, { "notify", l_notify },
-        { "writefile", l_writefile }, { "readfile", l_readfile }, { NULL, NULL }
+        { "writefile", l_writefile }, { "readfile", l_readfile }, { "crashlog", l_crashlog }, { "meminfo", l_meminfo }, { NULL, NULL }
     };
     char *list = NULL; size_t len = 0;
 
+    watch_init();
     L = luaL_newstate();
     if (!L) return -1;
     for (const luaL_Reg *p = libs; p->func; p++) { luaL_requiref(L, p->name, p->func, 1); lua_pop(L, 1); }
@@ -440,6 +537,7 @@ int shv_lua_init(void)
 void shv_lua_tick(uint32_t now_ms)
 {
     if (!L) return;
+    g_now_ms = now_ms;
     g_hook_fires = 0;
     lua_getglobal(L, "__tick");
     lua_pushinteger(L, now_ms);
