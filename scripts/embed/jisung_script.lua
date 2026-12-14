@@ -66,6 +66,19 @@ function PolisiNearest(ncall, listNative, me, maxDist, accept)
     return best
 end
 
+-- titik jalan terdekat TANPA geser lajur (tengah jalan), jalan utama saja
+function PolisiTengahJalan(ncall, x, y, z)
+    if not (native and native.alloc) then return nil end
+    PolisiRoadPos = PolisiRoadPos or native.alloc(24)
+    PolisiRoadHead = PolisiRoadHead or native.alloc(8)
+    if not ncall("GET_CLOSEST_VEHICLE_NODE_WITH_HEADING", x, y, z, PolisiRoadPos, PolisiRoadHead, 0, 3.0, 0) then return nil end
+    local nx = native.peek(PolisiRoadPos, "f32", 0)
+    local ny = native.peek(PolisiRoadPos, "f32", 8)
+    local nz = native.peek(PolisiRoadPos, "f32", 16)
+    if (nx == 0.0 and ny == 0.0) or (nx - x) ^ 2 + (ny - y) ^ 2 > 250.0 ^ 2 then return nil end
+    return nx, ny, nz, native.peek(PolisiRoadHead, "f32", 0)
+end
+
 -- titik jalan terdekat + arahnya, digeser ke lajur kanan (supaya mobil tidak spawn di tengah/luar jalan)
 function PolisiRoad(ncall, x, y, z)
     if not (native and native.alloc) then return nil end
@@ -8262,6 +8275,9 @@ local function createPolisi()
     end
     local function pickCall()
         local dv = activeDiv()
+        if dv == "polantas" then   -- Polantas: dispatch hanya kecelakaan
+            for _, c in ipairs(CALLS) do if c.id == "laka" then return c end end
+        end
         local pool, total = {}, 0
         for _, c in ipairs(CALLS) do
             if (not dv) or (not c.divs) or c.divs[dv] then
@@ -8294,14 +8310,49 @@ local function createPolisi()
     local function scheduleNext(delay)
         C.nextAt = now() + (delay or math.random(CFG.minGapMs, CFG.maxGapMs))
     end
+    -- TKP kecelakaan Polantas: banyak area, digeser acak, tidak mengulang 12 area terakhir
+    local function pickCrash(px, py, pz)
+        C.lakaPts = C.lakaPts or {
+            {215,-850,30,"Legion Square"}, {405,-960,29,"Mission Row"}, {290,-1280,29,"Strawberry"}, {120,-1690,29,"Davis"},
+            {420,-1820,28,"Rancho"}, {790,-1140,28,"La Mesa"}, {850,-2070,30,"Cypress Flats"}, {130,-2620,6,"Elysian Island"},
+            {-870,-2400,14,"Bandara LSIA"}, {-650,-900,24,"Little Seoul"}, {-1050,-1200,4,"Vespucci"}, {-1420,-650,29,"Del Perro"},
+            {-1400,-380,37,"Morningwood"}, {-720,-220,37,"Rockford Hills"}, {-430,-150,38,"Burton"}, {250,-280,54,"Alta"},
+            {300,180,104,"Vinewood Blvd"}, {1130,-520,64,"Mirror Park"}, {1200,-1500,35,"El Burro Heights"}, {-60,-620,36,"Pillbox Hill"},
+            {-1600,200,59,"Richman"}, {-2100,-330,13,"Pacific Bluffs"}, {-3020,500,8,"Great Ocean Hwy"}, {-3150,1100,21,"Chumash"},
+            {750,600,126,"Vinewood Hills"}, {2550,400,108,"Tataviam"}, {2500,-400,94,"Palomino Fwy"}, {550,2680,42,"Harmony"},
+            {1180,2680,38,"Route 68"}, {2050,3050,45,"Grand Senora"}, {1700,3500,36,"Sandy Shores"}, {1700,4750,42,"Grapeseed"},
+            {2400,3900,37,"Senora Fwy"}, {-150,6300,31,"Paleto Bay"}, {-1100,2700,19,"Great Chaparral"} }
+        C.lakaRecent = C.lakaRecent or {}
+        local used, pool, far = {}, {}, {}
+        for _, i in ipairs(C.lakaRecent) do used[i] = true end
+        for i, p in ipairs(C.lakaPts) do
+            local d = dist3(px, py, p[3], p[1], p[2], p[3])
+            if not used[i] and d >= 250.0 then
+                far[#far + 1] = i
+                if d <= 2500.0 then pool[#pool + 1] = i end
+            end
+        end
+        if #pool < 4 then pool = far end
+        local i = (#pool > 0) and pool[math.random(#pool)] or math.random(#C.lakaPts)
+        C.lakaRecent[#C.lakaRecent + 1] = i
+        if #C.lakaRecent > 12 then table.remove(C.lakaRecent, 1) end
+        local p = C.lakaPts[i]
+        local x, y, z, h = p[1] + math.random(-120, 120), p[2] + math.random(-120, 120), p[3], 0.0
+        local nx, ny, nz, nh = PolisiTengahJalan(ncall, x, y, z)
+        if nx then x, y, z, h = nx, ny, nz, nh else x, y = p[1], p[2] end
+        return { x = x, y = y, z = z, h = h, name = p[4] }
+    end
     local function offerCall(px, py, pz)
         local def = pickCall()
         local dv = activeDiv()
-        local loc = pickLocation((def.locsBy and dv and def.locsBy[dv]) or def.locs, px, py, pz)
+        local loc
+        if dv == "polantas" then loc = pickCrash(px, py, pz)
+        else loc = pickLocation((def.locsBy and dv and def.locsBy[dv]) or def.locs, px, py, pz) end
         C.call, C.loc = def, loc
         C.phase = "offer"
         C.offerAt = now() + CFG.offerMs
         if Polisi.pot and Polisi.pot.onOffer then pcall(Polisi.pot.onOffer, def) end
+        if dv == "polantas" then C.falseCall = false end   -- kecelakaan selalu nyata
         local info = (Polisi.pot and Polisi.pot.offerInfo and Polisi.pot.offerInfo(def)) or ""
         notify("~r~[DISPATCH " .. string.upper(dv or "PATROLI") .. "] Kode " .. def.code .. " - " .. def.title .. " di " .. loc.name .. info)
         beep()
@@ -8357,6 +8408,14 @@ local function createPolisi()
     local function spawnScene(me)
         local def, loc, need = C.call, C.loc, C.need
         local x, y, z, h = loc.x, loc.y, loc.z, loc.h or 0.0
+        if def.kind == "crash" then
+            -- sudah dekat (data jalan termuat): tempel lagi ke tengah jalan
+            local nx, ny, nz, nh = PolisiTengahJalan(ncall, x, y, z)
+            if nx then
+                x, y, z, h = nx, ny, nz, nh
+                C.loc = { x = x, y = y, z = z, h = h, name = loc.name }
+            end
+        end
         if def.kind == "holdup" then
             for i, m in ipairs(need.peds) do
                 local ox, oy = offsetXY(x, y, h, (i - 1) * 1.6, 0.0)
@@ -8471,7 +8530,7 @@ local function createPolisi()
             local vh = hashOf(need.veh)
             local cars = {}
             for i = 1, 2 do
-                local cx, cy = offsetXY(x, y, h, (i - 1) * 3.6, (i - 1) * 1.6)
+                local cx, cy = offsetXY(x, y, h, (i - 1.5) * 3.6, (i - 1.5) * 1.6)
                 local v = vh and ncall("CREATE_VEHICLE", vh, cx, cy, z + 1.0, h + ((i == 1) and 25.0 or -40.0), false, false, false)
                 if type(v) == "number" and v ~= 0 then
                     ncall("SET_ENTITY_AS_MISSION_ENTITY", v, true, true)
@@ -9486,7 +9545,7 @@ local function createPolisi()
                     C.phase = "scene"
                     C.sirenSince = 0
                     -- blip jadi lingkaran lokasi (tanpa rute) setelah sampai dekat
-                    showCallBlip(C.loc.x, C.loc.y, C.loc.z, 1, "TKP: " .. C.call.title, false)
+                    showCallBlip(C.loc.x, C.loc.y, C.loc.z, 1, "TKP: " .. C.call.title, C.call.kind == "crash")
                     notify("~r~[Patroli] Kamu tiba di TKP. Hati-hati. (" .. #C.sus .. " tersangka)")
                     say("arrive")
                 else
@@ -9498,6 +9557,11 @@ local function createPolisi()
                 finishCall("~y~[Patroli] Panggilan dibatalkan (gagal memuat).", false)
             end
         elseif C.phase == "scene" then
+            -- kecelakaan: titik + rute GPS dipasang ulang terus sampai penanganan selesai
+            if C.call and C.call.kind == "crash" and t >= (C.routeAt or 0) then
+                C.routeAt = t + 3000
+                showCallBlip(C.loc.x, C.loc.y, C.loc.z, 1, "TKP: " .. C.call.title, true)
+            end
             ncall("REQUEST_COLLISION_AT_COORD", C.loc.x, C.loc.y, C.loc.z)
             -- blip TKP tetap di peta sampai kasus selesai (finishCall) dan mengikuti tersangka
             -- (mobil kalau masih di kendaraan, kalau tidak orangnya) yang belum selesai ditangani.
