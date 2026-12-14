@@ -8251,7 +8251,7 @@ local function createPolisi()
         C.stats.arrested = C.stats.arrested + 1
         s.processed = isTicket   -- borgol asli: kasus baru selesai setelah tahanan diproses lewat menu (D-pad Kanan)
         notify((C.call and C.call.cuffMsg) or "~g~[Patroli] Tersangka diborgol.")
-        if not isTicket and not byBackup then notify("~b~[Patroli] Dekati tahanan, D-pad KANAN buka menu, X pilih (cek, geledah, escort, dll).") end
+        if not isTicket and not byBackup then notify("~b~[Patroli] Dekati tahanan, D-pad KANAN buka menu, X pilih (cek, geledah, kawal, dll).") end
         say("cuff")
     end
 
@@ -8587,12 +8587,18 @@ local function createPolisi()
         if success then C.stats.handled = C.stats.handled + 1 end
         notify(text)
         -- tersangka yang diborgol "dibawa unit transport": disembunyikan sebentar lagi
+        local X, stay = Polisi.ctx, {}
         for _, s in ipairs(C.sus) do
             if s.st == "cuffed" and exists(s.ped) then
-                if s.transported then lingerAdd(s.ped) else s.takeAt = t + 5000 end
+                if s.transported then lingerAdd(s.ped)
+                elseif not s.processed and X and X.cuffed then
+                    -- kasus ditutup tapi belum dilepas: tetap diam, menu tahanan tetap bisa dipakai
+                    s.ambient, s.takeAt, stay[s.ped] = true, nil, true
+                    X.cuffed[#X.cuffed + 1] = s
+                else s.takeAt = t + 5000 end
             end
         end
-        for _, e in ipairs(C.ents) do lingerAdd(e) end
+        for _, e in ipairs(C.ents) do if not stay[e] then lingerAdd(e) end end
         C.ents = {}
         C.pendingTake = C.sus
         C.sus = {}
@@ -8820,7 +8826,7 @@ local function createPolisi()
     end
 
     ----------------------------------------------------------------
-    -- MENU TAHANAN "Stop The Ped"  (Polisi.tm)
+    -- MENU TAHANAN "Menu Tahanan"  (Polisi.tm)
     --   Dekati tersangka yang SUDAH diborgol -> D-pad KANAN -> menu aksi (seperti LSPDFR Stop The Ped).
     --   Kasus baru dianggap selesai (Kode 4) setelah semua tahanan DIPROSES:
     --   Request Escort Vehicle (dibawa unit) atau Release Handcuff (dilepas).
@@ -8841,16 +8847,16 @@ local function createPolisi()
                   { label = "Ambulans",     veh = "ambulance", crew = "s_m_m_paramedic_01" } }
         T.WHITE, T.GREEN, T.ORANGE = { 255, 255, 255 }, { 90, 225, 110 }, { 255, 150, 40 }
         T.ITEMS = {
-            { id = "check",    label = "Request Ped Check to Dispatch", col = T.WHITE },
-            { id = "grab",     label = "Move The Ped",                  col = T.WHITE },
-            { id = "kneel",    label = "Kneel The Ped Down",            col = T.WHITE },
-            { id = "question", label = "Question The Ped",              col = T.GREEN },
-            { id = "pat",      label = "Pat Down The Ped",              col = T.GREEN },
-            { id = "breath",   label = "Breathalyzer Test",             col = T.GREEN },
-            { id = "drug",     label = "Drug Swab Test",                col = T.GREEN },
-            { id = "escort",   label = "Request Escort: Mobil Polisi",  col = T.WHITE, esc = 1 },
-            { id = "escort",   label = "Request Escort: Ambulans",      col = T.WHITE, esc = 2 },
-            { id = "release",  label = "Release Handcuff",              col = T.ORANGE },
+            { id = "check",    label = "Cek Identitas ke Pusat", col = T.WHITE },
+            { id = "grab",     label = "Giring Tahanan",                  col = T.WHITE },
+            { id = "kneel",    label = "Suruh Berlutut",            col = T.WHITE },
+            { id = "question", label = "Interogasi Tahanan",              col = T.GREEN },
+            { id = "pat",      label = "Geledah Badan",              col = T.GREEN },
+            { id = "breath",   label = "Tes Alkohol Napas",             col = T.GREEN },
+            { id = "drug",     label = "Tes Usap Narkoba",                col = T.GREEN },
+            { id = "escort",   label = "Panggil Mobil Polisi",  col = T.WHITE, esc = 1 },
+            { id = "escort",   label = "Panggil Ambulans",      col = T.WHITE, esc = 2 },
+            { id = "release",  label = "Lepas Borgol",              col = T.ORANGE },
         }
         T.ANSWERS = { "Saya cuma lewat sini, Pak, sumpah!", "Itu bukan punya saya, Pak.", "Saya baru pulang kerja, Pak.",
                       "Saya nggak tahu apa-apa soal itu.", "Maaf Pak, saya khilaf...", "Saya mau bicara sama pengacara saya." }
@@ -8914,6 +8920,33 @@ local function createPolisi()
                 if not truthy(ncall("IS_ENTITY_PLAYING_ANIM", p, "mp_arresting", "idle", 3)) then T.cuffIdle(p) end
             end
         end
+        -- tahanan diborgol harus tetap di tempat sampai borgol dilepas
+        function T.stay(s)
+            local p = s.ped
+            if s.grab or s.processed or s.byBackup or (T.tr and T.tr.s == s) or not exists(p)
+               or truthy(ncall("IS_PED_IN_ANY_VEHICLE", p, false)) then
+                s.anchor = nil
+                return
+            end
+            local x, y, z = getCoords(p)
+            if not x then return end
+            if not s.anchor then
+                s.anchor = { x, y, z }
+                ncall("SET_ENTITY_AS_MISSION_ENTITY", p, true, true)
+                ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", p, true)
+                ncall("SET_PED_FLEE_ATTRIBUTES", p, 0, false)
+                if not s.kneel then ncall("TASK_STAND_STILL", p, -1); T.cuffIdle(p) end
+                return
+            end
+            local a = s.anchor
+            if (x - a[1]) ^ 2 + (y - a[2]) ^ 2 > 1.0 then
+                ncall("CLEAR_PED_TASKS", p)
+                ncall("SET_ENTITY_COORDS_NO_OFFSET", p, a[1], a[2], a[3], false, false, false)
+                ncall("TASK_STAND_STILL", p, -1)
+                T.cuffIdle(p)
+                s.kneel = false
+            end
+        end
         -- semua tahanan yang sedang dipegang (dipanggil dari T.tick dan dari menu warga)
         function T.holdAll(list, me, px, py, pz, t, inVeh)
             for _, s in ipairs(list) do
@@ -8936,12 +8969,8 @@ local function createPolisi()
                         s.processed = true
                     else
                         local d = distToPoint(s.ped, px, py, pz)
-                        if d > 220.0 then
-                            s.processed = true      -- ditinggal jauh: dianggap sudah diserahkan
-                        else
-                            pending = pending + 1
-                            if d <= nd then near, nd = s, d end
-                        end
+                        pending = pending + 1
+                        if d <= nd then near, nd = s, d end
                     end
                 end
             end
@@ -8951,7 +8980,152 @@ local function createPolisi()
         function T.openFor(s)
             for _, d in ipairs(T.DICTS) do ncall("REQUEST_ANIM_DICT", d) end
             s.name = s.name or T.NAMES[math.random(#T.NAMES)]
-            T.open, T.s, T.cur = true, s, 1
+            T.open, T.s, T.cur, T.sub = true, s, 1, nil
+        end
+
+        ---------------- PANEL INTERAKTIF ----------------
+        T.TITLES = { check = "CEK IDENTITAS", question = "INTEROGASI", pat = "GELEDAH BADAN",
+                     breath = "TES ALKOHOL", drug = "TES NARKOBA" }
+        T.WEAPONS = {
+            { "KNIFE", "Pisau" }, { "SWITCHBLADE", "Pisau Lipat" }, { "DAGGER", "Belati" }, { "BOTTLE", "Botol Pecah" },
+            { "BAT", "Tongkat Bisbol" }, { "CROWBAR", "Linggis" }, { "HAMMER", "Palu" }, { "MACHETE", "Parang" },
+            { "KNUCKLE", "Keling Tinju" }, { "PISTOL", "Pistol" }, { "COMBATPISTOL", "Pistol Tempur" },
+            { "PISTOL50", "Pistol .50" }, { "SNSPISTOL", "Pistol Saku" }, { "APPISTOL", "Pistol Otomatis" },
+            { "REVOLVER", "Revolver" }, { "STUNGUN", "Alat Kejut" }, { "MICROSMG", "Micro SMG" }, { "SMG", "SMG" },
+            { "PUMPSHOTGUN", "Shotgun" }, { "SAWNOFFSHOTGUN", "Shotgun Pendek" }, { "ASSAULTRIFLE", "Senapan Serbu" },
+            { "CARBINERIFLE", "Karabin" }, { "MOLOTOV", "Bom Molotov" }, { "GRENADE", "Granat" },
+        }
+        -- senjata yang BENAR-BENAR ada di tubuh ped (dibaca dari game)
+        function T.weapons(ped)
+            local found = {}
+            for _, w in ipairs(T.WEAPONS) do
+                local h = ncall("GET_HASH_KEY", "WEAPON_" .. w[1])
+                if h and truthy(ncall("HAS_PED_GOT_WEAPON", ped, h, false)) then
+                    found[#found + 1] = { hash = h, label = w[2] }
+                end
+            end
+            return found
+        end
+        -- fakta tiap tahanan diacak SEKALI supaya semua hasil saling cocok
+        function T.prep(s)
+            if s.fx then return s.fx end
+            local f = {}
+            f.drunk = (C.call and C.call.drunk) or math.random() < 0.10
+            f.bac = f.drunk and (0.09 + math.random() * 0.14) or (math.random() * 0.03)
+            s.drugs = s.drugs or math.random() < 0.20
+            s.warrant = s.warrant or math.random() < 0.25
+            f.armed = #T.weapons(s.ped) > 0
+            f.age = math.random(19, 52)
+            f.city = ({ "Jakarta", "Bandung", "Surabaya", "Medan", "Semarang" })[math.random(5)]
+            s.fx = f
+            return f
+        end
+        -- proses dengan bar; hasil muncul setelah selesai
+        function T.start(s, dur, label, fn)
+            if s.wait then return end
+            s.wait = { at = now(), dur = dur, label = label }
+            T.later(dur, function() s.wait = nil; fn() end)
+        end
+        -- isi panel: baris teks { teks, warna } dan tombol { label, aksi }
+        function T.view(kind, s, me)
+            local f, L, O = T.prep(s), {}, {}
+            local RED, GRN = { 255, 90, 90 }, T.GREEN
+            local function line(a, c) L[#L + 1] = { a, c or T.WHITE } end
+            local function opt(a, fn) O[#O + 1] = { a, fn } end
+            if kind == "check" then
+                line("Nama: " .. (s.name or "-"))
+                if f.checked then
+                    line("Umur: " .. f.age .. " th, asal " .. f.city)
+                    if s.warrant then line("STATUS: BURONAN AKTIF", RED)
+                    else line("STATUS: Bersih", GRN) end
+                else line("Status: belum dicek") end
+                opt("Hubungi Pusat", function()
+                    T.start(s, 3500, "Menghubungi pusat", function() f.checked = true end)
+                end)
+            elseif kind == "question" then
+                line(f.q and ("T: " .. f.q) or "Pilih pertanyaan.", { 255, 230, 120 })
+                if f.a then line("J: " .. f.a) end
+                local function ask(q, a)
+                    opt(q, function()
+                        T.start(s, 1500, "Menunggu jawaban", function() f.q, f.a = q, a end)
+                    end)
+                end
+                ask("Dari mana?", "Pulang kerja, Pak.")
+                ask("Habis minum?", f.drunk and "Cuma dua gelas, Pak." or "Nggak, Pak.")
+                ask("Bawa senjata?", f.armed and "E-enggak ada, Pak..." or "Nggak ada, Pak.")
+                ask("Pernah berurusan polisi?", s.warrant and "Itu... salah paham, Pak." or "Belum pernah, Pak.")
+                opt("Desak agar jujur", function()
+                    T.start(s, 2000, "Mendesak", function()
+                        f.q = "Jujur saja!"
+                        if (s.drugs or s.warrant) and math.random() < 0.6 then
+                            f.a = s.drugs and "Iya Pak, saya habis pakai..." or "Iya, saya dicari, Pak."
+                        else f.a = "Sumpah saya jujur, Pak!" end
+                    end)
+                end)
+            elseif kind == "pat" then
+                if not f.found then
+                    line("Belum digeledah.")
+                    opt("Geledah Badan", function()
+                        T.play(me, "anim@gangops@facility@servers@bodysearch@", "player_search", 0, 3000)
+                        T.start(s, 3000, "Menggeledah", function() f.found = T.weapons(s.ped) end)
+                    end)
+                elseif #f.found == 0 then
+                    line("Tidak ada senjata.", GRN)
+                else
+                    for _, w in ipairs(f.found) do
+                        line("Senjata: " .. w.label .. (w.taken and " (disita)" or ""), w.taken and GRN or RED)
+                        if not w.taken then
+                            opt("Sita " .. w.label, function()
+                                ncall("REMOVE_WEAPON_FROM_PED", s.ped, w.hash)
+                                w.taken = true
+                                notify("~g~[Geledah] " .. w.label .. " disita.")
+                            end)
+                        end
+                    end
+                end
+            elseif kind == "breath" then
+                if f.bacDone then
+                    line(string.format("Kadar alkohol: %.2f", f.bac))
+                    if f.bac >= 0.08 then line("POSITIF (batas 0.08)", RED) else line("NEGATIF", GRN) end
+                else line("Alat siap digunakan.") end
+                opt(f.bacDone and "Tes Ulang" or "Suruh Tiup Alat", function()
+                    T.start(s, 3500, "Tahanan meniup", function() f.bacDone = true end)
+                end)
+            elseif kind == "drug" then
+                if f.swab then
+                    if s.drugs then line("Hasil: POSITIF", RED) else line("Hasil: NEGATIF", GRN) end
+                else line("Alat usap siap.") end
+                opt(f.swab and "Tes Ulang" or "Ambil Sampel Usap", function()
+                    T.start(s, 4000, "Menganalisis sampel", function() f.swab = true end)
+                end)
+            end
+            opt("Kembali", function() T.sub = nil end)
+            return L, O
+        end
+        function T.subTick(s, me)
+            local u = T.sub
+            local L, O = T.view(u.kind, s, me)
+            if u.cur > #O then u.cur = #O end
+            local x, W, y, h = 0.02, 0.22, 0.08, 0.029
+            local function bar(r, g, b, a) ncall("DRAW_RECT", x + W / 2, y + h / 2, W, h, r, g, b, a) end
+            local function row(text, c) T.txt(text, x + 0.006, y + 0.002, 0.32, c); y = y + h end
+            bar(12, 40, 120, 240); row(T.TITLES[u.kind], T.WHITE)
+            for _, l in ipairs(L) do bar(20, 20, 20, 220); row(l[1], l[2]) end
+            if s.wait then
+                local p = math.min(1.0, (now() - s.wait.at) / s.wait.dur)
+                bar(0, 0, 0, 200); row(s.wait.label .. "... " .. math.floor(p * 100) .. "%", T.ORANGE)
+                ncall("DRAW_RECT", x + W * p / 2, y, W * p, 0.005, 90, 225, 110, 255)
+                y = y + 0.006
+            end
+            for i, o in ipairs(O) do
+                local sel = (i == u.cur)
+                if sel then bar(255, 255, 255, 240) else bar(0, 0, 0, 190) end
+                row(o[1], sel and { 0, 0, 0 } or T.WHITE)
+            end
+            if T.pr(172) then u.cur = (u.cur - 2) % #O + 1 end
+            if T.pr(173) then u.cur = u.cur % #O + 1 end
+            if Polisi.im.back() then T.sub = nil return end
+            if Polisi.im.sel() then O[u.cur][2]() end
         end
 
         ---------------- AKSI ----------------
@@ -8959,15 +9133,8 @@ local function createPolisi()
             local t = now()
             if t < T.busyUntil then notify("~y~[Tahanan] Tunggu sebentar...") return end
             local who = s.name or "Tahanan"
-            if id == "check" then
-                T.busyUntil = t + 3500
-                notify("~b~[Dispatch] Menghubungi dispatch, cek identitas " .. who .. "...")
-                T.later(3500, function()
-                    local r = math.random()
-                    if r < 0.65 then notify("~g~[Dispatch] " .. who .. ": tidak ada catatan kriminal, tidak ada surat perintah.")
-                    elseif r < 0.88 then s.warrant = true; notify("~r~[Dispatch] " .. who .. ": ADA surat perintah penangkapan aktif!")
-                    else s.warrant = true; notify("~o~[Dispatch] " .. who .. ": residivis, pernah tersangkut kasus serupa.") end
-                end)
+            if T.TITLES[id] then
+                T.sub = { kind = id, cur = 1 }
             elseif id == "grab" then
                 T.setGrab(s, me, not s.grab)
             elseif id == "kneel" then
@@ -8986,40 +9153,6 @@ local function createPolisi()
                     T.later(2600, function() if exists(s.ped) and not s.kneel then T.cuffIdle(s.ped) end end)
                     notify("~y~[Tahanan] " .. who .. " disuruh berdiri.")
                 end
-            elseif id == "question" then
-                local a = T.ANSWERS[math.random(#T.ANSWERS)]
-                if C.call and C.call.drunk then a = "Cuma minum dua gelas, Pak, beneran." end
-                notify("~y~[Tanya] " .. who .. ": " .. a)
-            elseif id == "pat" then
-                T.busyUntil = t + 3800
-                ncall("TASK_TURN_PED_TO_FACE_ENTITY", me, s.ped, 600)
-                T.later(700, function() T.play(me, "anim@gangops@facility@servers@bodysearch@", "player_search", 0, 3000) end)
-                notify("~b~[Tahanan] Menggeledah " .. who .. "...")
-                T.later(3800, function()
-                    local r = math.random()
-                    if r < 0.45 then notify("~g~[Geledah] Bersih, tidak ada barang berbahaya.")
-                    elseif r < 0.70 then notify("~g~[Geledah] Hanya dompet dan ponsel.")
-                    elseif r < 0.85 then notify("~o~[Geledah] Ditemukan pisau lipat, barang disita.")
-                    else s.drugs = true; notify("~r~[Geledah] Ditemukan paket narkoba, barang disita.") end
-                end)
-            elseif id == "breath" then
-                T.busyUntil = t + 3500
-                notify("~b~[Tes] " .. who .. " meniup alat breathalyzer...")
-                T.later(3500, function()
-                    local drunk = C.call and C.call.drunk
-                    local v = drunk and (0.09 + math.random() * 0.14) or (math.random() * 0.03)
-                    local txt = string.format("%.2f", v)
-                    if v >= 0.08 then notify("~r~[Breathalyzer] BAC " .. txt .. " - POSITIF (di atas batas 0.08).")
-                    else notify("~g~[Breathalyzer] BAC " .. txt .. " - negatif.") end
-                end)
-            elseif id == "drug" then
-                T.busyUntil = t + 4000
-                notify("~b~[Tes] Mengambil sampel usap narkoba dari " .. who .. "...")
-                T.later(4000, function()
-                    local pos = s.drugs and (math.random() < 0.9) or (math.random() < 0.08)
-                    if pos then s.drugs = true; notify("~r~[Drug Swab] POSITIF narkoba.")
-                    else notify("~g~[Drug Swab] Negatif.") end
-                end)
             elseif id == "escort" then
                 if T.tr then notify("~y~[Patroli] Unit sudah dalam perjalanan.") return end
                 local e = T.ESC[T.esc]
@@ -9153,10 +9286,10 @@ local function createPolisi()
             local L, W, top, rowH = 0.02, 0.17, 0.08, 0.029
             local cx, rx = L + W / 2, L + W - 0.006
             ncall("DRAW_RECT", cx, top + 0.04, W, 0.08, 12, 40, 120, 235)
-            T.txt("Stop The Ped", cx, top + 0.012, 0.85, T.WHITE, 7, "c")
+            T.txt("Menu Tahanan", cx, top + 0.012, 0.85, T.WHITE, 7, "c")
             local y = top + 0.08
             ncall("DRAW_RECT", cx, y + rowH / 2, W, rowH, 0, 0, 0, 205)
-            T.txt("PED ACTION MENU", L + 0.006, y + 0.004, 0.30, { 255, 230, 120 })
+            T.txt("PILIH TINDAKAN", L + 0.006, y + 0.004, 0.30, { 255, 230, 120 })
             T.txt(s.name or "", rx, y + 0.004, 0.30, { 200, 200, 200 }, 4, "r", rx)
             y = y + rowH
             for i, it in ipairs(T.ITEMS) do
@@ -9167,9 +9300,9 @@ local function createPolisi()
                 local col = sel and { 0, 0, 0 } or it.col
                 T.txt(it.label, L + 0.006, cy - 0.013, 0.33, col)
                 local right
-                if it.id == "grab" then right = s.grab and "Lepas" or "Grab"
+                if it.id == "grab" then right = s.grab and "Lepas" or "Pegang"
                 elseif it.id == "kneel" then right = s.kneel and "Berdiri" or nil
-                elseif it.id == "release" then right = "Let Go" end
+                elseif it.id == "release" then right = "Bebaskan" end
                 if right then T.txt(right, rx, cy - 0.013, 0.33, col, 4, "r", rx) end
                 y = y + rowH
             end
@@ -9185,6 +9318,7 @@ local function createPolisi()
                 if t >= tm.at then table.remove(T.timers, i); pcall(tm.fn) end
             end
             T.trTick(me, px, py, pz, t)
+            for _, s in ipairs(C.sus) do if s.st == "cuffed" then T.stay(s) end end
             -- tahanan yang sedang dipegang: posisi dikunci di sisi polisi (bukan mengikuti)
             T.doneFrame = Polisi.im and Polisi.im.frame
             T.holdAll(C.sus, me, px, py, pz, t, truthy(ncall("IS_PED_IN_ANY_VEHICLE", me, false)))
@@ -9202,6 +9336,7 @@ local function createPolisi()
                 return
             end
             lockCtrls({ 172, 173, 174, 175, 201, 202 })
+            if T.sub then T.subTick(s, me) return end
             T.draw(s)
             local n = #T.ITEMS
             if T.pr(172) then T.cur = (T.cur - 2) % n + 1 end
@@ -13086,7 +13221,6 @@ local function createPolisi()
                 X.cuffIdle(p)
                 ncall("TASK_PLAY_ANIM", me, X.DICT, "a_uncuff", 8.0, -8.0, 2200, 0, 0.0, false, false, false)
             end
-            if #X.cuffed >= 6 then table.remove(X.cuffed, 1) end
             X.cuffed[#X.cuffed + 1] = { ped = p, grab = false, ambient = true }
             notify("~g~[Polisi] Warga diborgol. Dekati, D-pad KANAN buka menu tahanan (cek, geledah, tes, giring, escort).")
         end
@@ -13162,7 +13296,7 @@ local function createPolisi()
             for i = #X.cuffed, 1, -1 do
                 local s2 = X.cuffed[i]
                 if (not exists(s2.ped)) or truthy(ncall("IS_PED_DEAD_OR_DYING", s2.ped, true))
-                   or s2.processed or distToPoint(s2.ped, px, py, pz) > 250.0 then
+                   or s2.processed then
                     table.remove(X.cuffed, i)
                 end
             end
@@ -13173,6 +13307,7 @@ local function createPolisi()
                     TM.tick(me, px, py, pz, t, nil)
                 end
                 TM.holdAll(X.cuffed, me, px, py, pz, t, inVeh)
+                for _, s2 in ipairs(X.cuffed) do TM.stay(s2) end
             end
             if t >= X.upkeepAt then
                 X.upkeepAt = t + 1500
