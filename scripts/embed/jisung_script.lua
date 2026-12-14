@@ -11043,7 +11043,7 @@ local function createPolisi()
         --   Periksa Surat (SIM/STNK acak) | Buat Tilang (pilih pasal -> slip BIRU / MERAH) | Lepas (teguran).
         --   Slip MERAH = kendaraan disita, pengemudi turun; dekati mobil + D-pad KANAN = PANGGIL DEREK.
         -- Syarat muncul: jalan kaki, kendaraan lalu lintas biasa berpengemudi <= nearDist (kecepatan TIDAK dibatasi).
-        CFG.nearDist, CFG.inspectDist, CFG.speedLimit = 5.0, 15.0, 60.0
+        CFG.nearDist, CFG.inspectDist, CFG.speedLimit = 6.0, 15.0, 60.0
         CFG.chanceNoSim, CFG.chanceSimLeft, CFG.chanceNoStnk = 0.10, 0.20, 0.30
         CFG.holdMax, CFG.maxHolds, CFG.maxSeized = 120000, 6, 5
         CFG.stopForceMs, CFG.stopDecel = 8000, 3.0
@@ -11465,7 +11465,6 @@ local function createPolisi()
         function T.why(me, dv)
             local msg
             if not CFG.divs[dv] then msg = "Seragam bukan Polantas (" .. tostring(dv) .. ")."
-            elseif C.phase ~= "idle" and C.phase ~= "wrap" then msg = "Masih ada panggilan aktif. Batalkan dulu."
             elseif vehOf(me) then msg = "Turun dari kendaraan dulu."
             else
                 local px, py, pz = getCoords(me)
@@ -11500,8 +11499,7 @@ local function createPolisi()
             T.holdsTick(t)
             T.clipTick(me, t)
             T.drawStatus()
-            local ph = C.phase
-            if ph ~= "idle" and ph ~= "wrap" then T.panel = nil; return end   -- panggilan aktif: tilang bebas libur
+            -- tilang TIDAK dimatikan saat ada panggilan dispatch (sama seperti borgol warga)
             if T.panel then T.panelTick(me); return end
 
             if vehOf(me) then
@@ -11515,18 +11513,18 @@ local function createPolisi()
             if t >= T.nextScanAt then
                 T.nextScanAt = t + CFG.scanMs
                 T.cand = nil
-                local v = ncall("GET_CLOSEST_VEHICLE", px, py, pz, CFG.nearDist, 0, 70)
-                if not T.okVeh(v) then
-                    v = PolisiNearest(ncall, "GET_PED_NEARBY_VEHICLES", me, CFG.nearDist, function(h) return T.okVeh(h) end)
+                local v = PolisiNearest(ncall, "GET_PED_NEARBY_VEHICLES", me, CFG.nearDist, function(h) return T.okVeh(h) end)
+                if not v then
+                    v = ncall("GET_CLOSEST_VEHICLE", px, py, pz, CFG.nearDist, 0, 70)
                 end
                 if T.okVeh(v) then T.cand = v end
             end
             local cv = T.cand
             if cv and T.okVeh(cv) then
                 local tk = T.tickets[cv]
-                Polisi.im.add("tilang", 30, tk and ("PANGGIL DEREK " .. plateOf(cv)) or ("TILANG " .. plateOf(cv)), function()
+                Polisi.im.add("tilang", 14, tk and ("Panggil derek " .. plateOf(cv)) or ("Tilang kendaraan " .. plateOf(cv)), function()
                     T.openPanel(makeTarget(cv))
-                end, true)
+                end)
             end
         end
 
