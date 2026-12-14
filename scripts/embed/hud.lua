@@ -813,6 +813,7 @@ local function updateRadar(inVeh, veh, warm)
     if kickHide then show = false end     -- tahap 1 penyegaran minimap
     N.DISPLAY_RADAR(show)                 -- tiap frame, tanpa cache
     radarVisible = show
+    _G.HudRadarShown = show               -- dibaca hide_bar.lua: radar tampil lagi = minimap dibangun ulang game
 end
 
 -- dipertahankan supaya script lain yang memanggil HudResync() tidak error (tidak ada handle lagi di sini)
