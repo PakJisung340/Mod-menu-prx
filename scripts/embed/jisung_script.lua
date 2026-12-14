@@ -10483,12 +10483,13 @@ local function createPolisi()
             towBonus    = 100,                   -- bonus pemain saat derek selesai
             towModel    = "towtruck",
             towDriver   = "s_m_m_trucker_01",
-            spawnDist   = { 130.0, 110.0, 150.0, 90.0, 170.0 },
-            towSpeed    = 22.0,
-            haulSpeed   = 18.0,
+            spawnDist   = { 200.0, 170.0, 240.0, 140.0 },   -- derek muncul jauh, lalu datang lewat jalan
+            towSpeed    = 14.0,                  -- m/s (~50 km/j): tertib seperti taksi, tidak ngebut
+            haulSpeed   = 14.0,
+            driveMode   = 786603,                -- gaya nyetir normal: ikut jalur, hindari mobil/orang, berhenti di lampu merah
             hookBack    = 7.0,                   -- kendaraan target diletakkan sekian m di belakang truk sebelum dikait
             hookRear    = false,                 -- parameter 'rear' ATTACH_VEHICLE_TO_TOW_TRUCK (ubah kalau kaitnya terbalik)
-            enrouteMs   = 150000,                -- derek belum sampai -> dipindah dekat target
+            enrouteMs   = 240000,                -- derek belum sampai -> dipindah dekat target
             haulMs      = 170000,                -- derek belum sampai impound -> dipindah ke impound
             arriveR     = 25.0,
             impound     = { x = 409.0, y = -1623.0, z = 29.3 },   -- lot impound Los Santos (dekat Davis)
@@ -10821,26 +10822,47 @@ local function createPolisi()
             if msg then notify(msg) end
         end
 
-        -- titik muncul derek: di jalan (IS_POINT_ON_ROAD), searah/berlawanan arah jalan kendaraan target
+        -- titik muncul derek: node jalan (lajur kanan) JAUH dari target dan dari pemain,
+        -- supaya derek datang lewat jalan seperti pesan taksi (bukan muncul di depan mata)
         local function pickSpawn(tx, ty, tz, th)
-            local bx, by = math.sin(th), -math.cos(th)    -- arah "belakang" kendaraan target
+            local me = ncall("PLAYER_PED_ID")
+            local px, py = getCoords(me)
+            local fallback
             for _, dist in ipairs(CFG.spawnDist) do
-                for _, sgn in ipairs({ 1, -1 }) do
-                    local x, y = tx + bx * dist * sgn, ty + by * dist * sgn
-                    if truthy(ncall("IS_POINT_ON_ROAD", x, y, tz, 0)) then return x, y end
+                for k = 0, 7 do
+                    local a = th + k * (math.pi / 4)
+                    local x, y = tx + math.sin(a) * dist, ty - math.cos(a) * dist
+                    local rx, ry, rz, rh = PolisiRoad(ncall, x, y, tz)
+                    if rx then
+                        local dt = math.sqrt((rx - tx) ^ 2 + (ry - ty) ^ 2)
+                        local dp = px and math.sqrt((rx - px) ^ 2 + (ry - py) ^ 2) or 999.0
+                        if dt >= 100.0 and dp >= 110.0 then return rx, ry, rz, rh end
+                        if not fallback and dt >= 60.0 then fallback = { rx, ry, rz, rh } end
+                    end
                 end
             end
-            return tx + bx * 100.0, ty + by * 100.0
+            if fallback then return fallback[1], fallback[2], fallback[3], fallback[4] end
+            return nil
+        end
+
+        -- perintah jalan ke titik jalan dekat target (rute lewat node jalan, bukan lurus)
+        local function driveToTarget(J)
+            local d = J.dest
+            ncall("TASK_VEHICLE_DRIVE_TO_COORD_LONGRANGE", J.drv, J.truck, d[1], d[2], d[3], CFG.towSpeed, CFG.driveMode, 10.0)
+            ncall("SET_PED_KEEP_TASK", J.drv, true)
         end
 
         function T.spawnTruck(J)
             local tx, ty, tz = getCoords(J.veh)
             if not tx then T.cancelTow("~y~[Derek] Kendaraan target hilang."); return end
-            local sx, sy = pickSpawn(tx, ty, tz, math.rad(headingOf(J.veh)))
-            local dx, dy = tx - sx, ty - sy
-            local heading = math.deg(math.atan(-dx, dy))
-            ncall("REQUEST_COLLISION_AT_COORD", sx, sy, tz)
-            local truck = ncall("CREATE_VEHICLE", J.mh, sx, sy, tz + 1.0, heading, false, false, false)
+            local th = math.rad(headingOf(J.veh))
+            local sx, sy, sz, heading = pickSpawn(tx, ty, tz, th)
+            if not sx then   -- tidak ada node jalan yang cocok: pakai titik lurus 100 m di belakang target
+                sx, sy, sz = tx + math.sin(th) * 100.0, ty - math.cos(th) * 100.0, tz
+                heading = math.deg(math.atan(-(tx - sx), ty - sy))
+            end
+            ncall("REQUEST_COLLISION_AT_COORD", sx, sy, sz)
+            local truck = ncall("CREATE_VEHICLE", J.mh, sx, sy, sz + 1.0, heading, false, false, false)
             if type(truck) ~= "number" or truck == 0 then
                 T.cancelTow("~r~[Derek] Derek gagal dibuat.")
                 return
@@ -10855,15 +10877,16 @@ local function createPolisi()
             end
             ncall("SET_ENTITY_AS_MISSION_ENTITY", drv, true, true)
             ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", drv, true)
-            ncall("SET_DRIVER_ABILITY", drv, 0.9)
-            ncall("SET_VEHICLE_INDICATOR_LIGHTS", truck, 0, true)
-            ncall("SET_VEHICLE_INDICATOR_LIGHTS", truck, 1, true)
+            ncall("SET_DRIVER_ABILITY", drv, 1.0)
+            ncall("SET_DRIVER_AGGRESSIVENESS", drv, 0.0)    -- sopir sabar: tidak menyalip kasar / menyerempet
             J.drv = drv
+            local rx, ry, rz = PolisiRoad(ncall, tx, ty, tz)
+            J.dest = { rx or tx, ry or ty, rz or tz }
             ncall("SET_MODEL_AS_NO_LONGER_NEEDED", J.mh)
             ncall("SET_MODEL_AS_NO_LONGER_NEEDED", J.dh)
-            ncall("TASK_VEHICLE_DRIVE_TO_COORD", drv, truck, tx, ty, tz, CFG.towSpeed, 0, J.mh, 786603, 8.0, 1.0)
+            driveToTarget(J)
             J.phase, J.enAt = "enroute", now()
-            blip(true, sx, sy, tz)
+            blip(true, sx, sy, sz)
             notify("~b~[Derek] Derek berangkat menuju " .. J.plate .. ".")
         end
 
@@ -10919,7 +10942,7 @@ local function createPolisi()
                 local qx, qy, qz = getCoords(J.truck)
                 if qx then blip(true, qx, qy, qz) end
                 local d, spd = distBetween(J.truck, v), speedOf(J.truck)
-                if d < 16.0 and spd < 4.0 then
+                if d < 24.0 and spd < 4.0 then
                     startHook(J, t)
                 elseif t - J.enAt > CFG.enrouteMs or J.retries >= 3 then
                     warpNear(J)
@@ -10928,10 +10951,7 @@ local function createPolisi()
                     J.stuckSince = J.stuckSince or t
                     if t - J.stuckSince > 9000 then
                         J.stuckSince, J.retries = nil, J.retries + 1
-                        local tx, ty, tz = getCoords(v)
-                        if tx then
-                            ncall("TASK_VEHICLE_DRIVE_TO_COORD", J.drv, J.truck, tx, ty, tz, CFG.towSpeed, 0, J.mh, 786603, 8.0, 1.0)
-                        end
+                        driveToTarget(J)
                     end
                 else
                     J.stuckSince = nil
