@@ -10149,7 +10149,7 @@ local function createPolisi()
         local CFG = {
             divs        = { polantas = true },   -- divisi yang boleh memakai fitur ini
             scanMs      = 250,                   -- jeda cari target
-            talkDist    = 5.0,                   -- jarak ke kendaraan supaya bisa X (jalan kaki)
+            talkDist    = 7.0,                   -- jarak ke kendaraan supaya bisa X (jalan kaki)
             pullDist    = 45.0,                  -- jarak maksimal perintah menepi
             pullCone    = 0.80,                  -- kendaraan harus di depan (cos sudut)
             pullAhead   = 26.0,                  -- titik berhenti: sekian m di depan kendaraan target
@@ -10794,9 +10794,29 @@ local function createPolisi()
             blip(false)
         end
 
+        -- diagnosa: jelaskan kenapa pilihan tilang tidak muncul
+        function T.why(me, dv)
+            local msg
+            if not CFG.divs[dv] then msg = "Seragam bukan Polantas (" .. tostring(dv) .. ")."
+            elseif C.phase ~= "idle" and C.phase ~= "wrap" then msg = "Masih ada panggilan aktif. Batalkan dulu."
+            elseif vehOf(me) then msg = "Turun dari kendaraan dulu."
+            else
+                local v = PolisiNearest(ncall, "GET_PED_NEARBY_VEHICLES", me, 20.0, function() return true end)
+                if not v then msg = "Game tidak membaca kendaraan di dekatmu."
+                elseif not ambientVeh(v) then msg = "Kendaraan ini bukan lalu lintas biasa."
+                elseif distBetween(me, v) > CFG.talkDist then
+                    msg = string.format("Terlalu jauh: %.1f m.", distBetween(me, v))
+                elseif speedOf(v) > 2.0 then msg = "Kendaraan masih bergerak."
+                else msg = "Kendaraan cocok. Coba buka menu lagi." end
+            end
+            notify("~y~[Tilang] " .. msg)
+        end
         function T.tick(me)
             local E = Polisi.ext
             local dv = E and E.div and E.div()
+            if not T.cand and not T.panel then
+                Polisi.im.add("tilang_cek", 45, "Cek kenapa tilang tidak muncul", function() T.why(me, dv) end)
+            end
             if not CFG.divs[dv] then
                 if T.live then T.reset(); T.live = false end
                 return
@@ -10829,18 +10849,18 @@ local function createPolisi()
                 T.nextScanAt = t + CFG.scanMs
                 T.cand = nil
                 local v = ncall("GET_CLOSEST_VEHICLE", px, py, pz, CFG.talkDist + 1.5, 0, 70)
-                if ambientVeh(v) and distBetween(me, v) <= CFG.talkDist and speedOf(v) <= 1.0 then
+                if ambientVeh(v) and distBetween(me, v) <= CFG.talkDist and speedOf(v) <= 2.0 then
                     T.cand = v
                 else
                     T.cand = PolisiNearest(ncall, "GET_PED_NEARBY_VEHICLES", me, CFG.talkDist, function(h)
-                        return ambientVeh(h) and speedOf(h) <= 1.0
+                        return ambientVeh(h) and speedOf(h) <= 2.0
                     end)
                 end
             end
             local cv = T.cand
             if cv and exists(cv) then
                 local tk = T.tickets[cv]
-                Polisi.im.add("tilang", 13, (tk and "Panel tilang / derek " or "Periksa & tilang ") .. plateOf(cv), function()
+                Polisi.im.add("tilang", 49, (tk and "Tilang / derek " or "Tilang ") .. plateOf(cv) .. " >", function()
                     T.openPanel(makeTarget(cv))
                 end)
             end
@@ -13441,6 +13461,17 @@ local function createPolisi()
                 if it.prio < 40 then ctx[#ctx + 1] = it else gen[#gen + 1] = it end
             end
             local list = (#ctx > 0) and ctx or gen
+            -- dekat kendaraan: tilang selalu tampil bersama radio dispatch, walau ada menu kontekstual lain
+            if #ctx > 0 then
+                for _, it in ipairs(gen) do
+                    if it.id == "tilang" then
+                        for _, g in ipairs(gen) do
+                            if g.id == "tilang" or g.id == "radio" or g.id == "backup" then ctx[#ctx + 1] = g end
+                        end
+                        break
+                    end
+                end
+            end
             table.sort(list, function(a, b) return a.prio < b.prio end)
             if #list == 0 then IM.open = false return end
 
