@@ -13859,12 +13859,16 @@ local function createPolisi()
                         end
                         break
                     end
-            -- "Batalkan backup" harus selalu bisa dipilih selama ada unit
-            if ctxCount > 0 then
-                for _, g in ipairs(gen) do
-                    if g.id == "backup_off" then ctx[#ctx + 1] = g end
                 end
-            end
+                -- "Batalkan backup" harus selalu bisa dipilih selama ada unit.
+                -- Ditambahkan SEKALI saja, di luar loop (sebelumnya ada di dalam loop 'gen'
+                -- sehingga muncul berkali-kali, sebanyak jumlah item menu umum).
+                local hasOff = false
+                for _, c in ipairs(ctx) do if c.id == "backup_off" then hasOff = true break end end
+                if not hasOff then
+                    for _, g in ipairs(gen) do
+                        if g.id == "backup_off" then ctx[#ctx + 1] = g break end
+                    end
                 end
             end
             table.sort(list, function(a, b) return a.prio < b.prio end)
