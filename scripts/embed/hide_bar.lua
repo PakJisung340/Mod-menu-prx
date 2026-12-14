@@ -25,6 +25,12 @@ local HIDE_BAR = {
     Enabled = true,
     Mode    = 3,      -- 3 = sembunyikan bar HP + Armor (sama seperti kode asli)
     Restore = 0,      -- nilai saat dimatikan: 0 = tampilkan lagi
+
+    -- Radar hud.lua hanya tampil di kendaraan. Setelah radar disembunyikan lama lalu tampil lagi
+    -- (naik kendaraan ke-2, dst) game membangun ulang minimap & bar HP/Armor bawaan muncul lagi.
+    -- Maka tiap radar tampil kembali, inisialisasi ulang (handle baru + trik peta besar).
+    ReinitAfterMs = 1000,   -- radar harus tersembunyi minimal segini lama supaya dianggap "dibangun ulang"
+    ReinitBigmap  = true,   -- ulangi trik peta besar ON/OFF (beberapa frame). Kalau minimap terasa kedip, ubah ke false
 }
 
 local function lookup(name)
@@ -69,8 +75,33 @@ local function nowMs()
     return tonumber(g) or 0
 end
 
+-- radar sedang tampil? (hud.lua mengisi _G.HudRadarShown; cadangan: IS_RADAR_HIDDEN)
+local function radarShownNow()
+    local v = _G.HudRadarShown
+    if v ~= nil then return v and true or false end
+    local hid, ok = ncall("IS_RADAR_HIDDEN")
+    if ok and hid ~= nil then return not truthy(hid) end
+    return true
+end
+
+local hiddenSince = nil
+local function watchRadar()
+    local t = nowMs()
+    if not radarShownNow() then
+        hiddenSince = hiddenSince or t
+        return
+    end
+    if hiddenSince and (t - hiddenSince) >= HIDE_BAR.ReinitAfterMs and stage == 3 then
+        -- radar tampil lagi setelah lama tersembunyi: minta handle baru + ulangi inisialisasi
+        minimap, stage = nil, 0
+        bigmapDone = not HIDE_BAR.ReinitBigmap
+    end
+    hiddenSince = nil
+end
+
 local function hideBarTick()
     if not HIDE_BAR.Enabled then return end
+    watchRadar()
 
     if stage == 0 then
         local t = nowMs()
