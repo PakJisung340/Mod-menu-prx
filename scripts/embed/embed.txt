@@ -6,3 +6,4 @@ watermark.lua
 hud.lua
 kursi.lua
 hide_bar.lua
+crashlog.lua
