@@ -14,6 +14,8 @@ int  plat_start_thread(void *(*fn)(void *), void *arg);
 void plat_sleep_ms(unsigned ms);
 /* Tulis satu baris ke SHV_DIR/scripthook.log */
 void plat_log(const char *msg);
+void plat_meminfo(long long *flex, long long *direct);  /* byte bebas; -1 = gagal dibaca */
+void plat_crashlog(const char *msg);   /* SHV_DIR/crash.log, sesi sebelumnya = crash_prev.log */
 /* 0 kalau penulisan log pernah gagal (folder tidak ada / tidak boleh ditulis). */
 int  plat_log_ok(void);
 /* Tampilkan notifikasi di layar PS4 (boleh berisi \n). */
