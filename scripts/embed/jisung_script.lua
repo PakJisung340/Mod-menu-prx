@@ -8321,7 +8321,10 @@ local function createPolisi()
             {-1600,200,59,"Richman"}, {-2100,-330,13,"Pacific Bluffs"}, {-3020,500,8,"Great Ocean Hwy"}, {-3150,1100,21,"Chumash"},
             {750,600,126,"Vinewood Hills"}, {2550,400,108,"Tataviam"}, {2500,-400,94,"Palomino Fwy"}, {550,2680,42,"Harmony"},
             {1180,2680,38,"Route 68"}, {2050,3050,45,"Grand Senora"}, {1700,3500,36,"Sandy Shores"}, {1700,4750,42,"Grapeseed"},
-            {2400,3900,37,"Senora Fwy"}, {-150,6300,31,"Paleto Bay"}, {-1100,2700,19,"Great Chaparral"} }
+            {2400,3900,37,"Senora Fwy"}, {-150,6300,31,"Paleto Bay"}, {-1100,2700,19,"Great Chaparral"},
+            {-47,-1100,26,"Simmons Ave"}, {300,-584,43,"Pillbox Medical"}, {-250,-2030,30,"Maze Bank Arena"},
+            {-1850,-1250,13,"Del Perro Pier"}, {680,570,129,"Vinewood Bowl"}, {1855,3683,34,"Sandy Shores PD"},
+            {-400,6030,31,"Paleto Blvd"} }
         C.lakaRecent = C.lakaRecent or {}
         local used, pool, far = {}, {}, {}
         for _, i in ipairs(C.lakaRecent) do used[i] = true end
@@ -8337,10 +8340,33 @@ local function createPolisi()
         C.lakaRecent[#C.lakaRecent + 1] = i
         if #C.lakaRecent > 12 then table.remove(C.lakaRecent, 1) end
         local p = C.lakaPts[i]
-        local x, y, z, h = p[1] + math.random(-120, 120), p[2] + math.random(-120, 120), p[3], 0.0
+        -- titik acak di sekitar area (+-200 m) supaya tiap dispatch beda. Kalau data jalan belum termuat
+        -- (lokasi jauh), titik kasar dipakai dulu dan dirapikan ke jalan saat pemain mendekat (C.fixLoc).
+        local x, y, z, h = p[1] + math.random(-200, 200), p[2] + math.random(-200, 200), p[3], 0.0
         local nx, ny, nz, nh = PolisiTengahJalan(ncall, x, y, z)
-        if nx then x, y, z, h = nx, ny, nz, nh else x, y = p[1], p[2] end
-        return { x = x, y = y, z = z, h = h, name = p[4] }
+        local fixed = false
+        if nx then x, y, z, h, fixed = nx, ny, nz, nh, true end
+        return { x = x, y = y, z = z, h = h, name = p[4], fixed = fixed }
+    end
+    -- rapikan TKP kecelakaan ke tengah jalan (dipanggil saat pemain mendekat & data jalan sudah termuat).
+    -- Gagal di titik TKP -> cari jalan di depan pemain supaya TKP tidak pernah kosong / di luar jalan.
+    C.fixLoc = function(me, px, py, pz)
+        local L = C.loc
+        if not (L and C.call) then return false end
+        local nx, ny, nz, nh = PolisiTengahJalan(ncall, L.x, L.y, L.z)
+        if not nx then
+            local ph = ncall("GET_ENTITY_HEADING", me)
+            ph = (type(ph) == "number") and ph or 0.0
+            for _, dist in ipairs({ 110.0, 160.0, 70.0, 220.0 }) do
+                local ox, oy = offsetXY(px, py, ph, 0.0, dist)
+                nx, ny, nz, nh = PolisiTengahJalan(ncall, ox, oy, pz)
+                if nx then break end
+            end
+        end
+        if not nx then return false end
+        C.loc = { x = nx, y = ny, z = nz, h = nh, name = L.name, fixed = true }
+        showCallBlip(nx, ny, nz, 1, "TKP: " .. C.call.title, true)
+        return true
     end
     local function offerCall(px, py, pz)
         local def = pickCall()
@@ -8349,6 +8375,7 @@ local function createPolisi()
         if dv == "polantas" then loc = pickCrash(px, py, pz)
         else loc = pickLocation((def.locsBy and dv and def.locsBy[dv]) or def.locs, px, py, pz) end
         C.call, C.loc = def, loc
+        C.fixTry, C.fixAt = 0, 0
         C.phase = "offer"
         C.offerAt = now() + CFG.offerMs
         if Polisi.pot and Polisi.pot.onOffer then pcall(Polisi.pot.onOffer, def) end
@@ -8385,12 +8412,18 @@ local function createPolisi()
         elseif def.kind == "crash" then
             need.peds = { pickModel(MODELS_CIV), pickModel(MODELS_CIV) }
             need.veh = pickModel(MODELS_CAR)
+            C.BIKES = C.BIKES or { "faggio2", "faggio", "sanchez", "bati" }
+            local r = math.random()
+            if r < 0.30 then need.veh2 = pickModel(C.BIKES)                                -- mobil vs motor
+            elseif r < 0.50 then need.veh, need.veh2 = pickModel(C.BIKES), pickModel(C.BIKES)  -- motor vs motor
+            else need.veh2 = pickModel(MODELS_CAR) end                                     -- mobil vs mobil
         elseif def.kind == "noise" then
             need.peds = { pickModel(MODELS_CIV), pickModel(MODELS_CIV), pickModel(MODELS_CIV) }
         end
         C.need = need
         for _, n in ipairs(need.peds) do wantModel(n) end
         if need.veh then wantModel(need.veh) end
+        if need.veh2 then wantModel(need.veh2) end
         for _, vn in ipairs(need.vehs or {}) do wantModel(vn) end
         if need.pass then wantModel(need.pass) end
         for h in pairs(C.hashes) do ncall("REQUEST_MODEL", h) end
@@ -8527,15 +8560,27 @@ local function createPolisi()
             ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", thief, true)
             ncall("TASK_STAND_STILL", thief, -1)
         elseif def.kind == "crash" then
-            local vh = hashOf(need.veh)
+            local vh1, vh2 = hashOf(need.veh), hashOf(need.veh2 or need.veh)
+            local layout = math.random(3)   -- 1 = tabrak belakang, 2 = tabrakan menyamping, 3 = bersenggolan
             local cars = {}
             for i = 1, 2 do
-                local cx, cy = offsetXY(x, y, h, (i - 1.5) * 3.6, (i - 1.5) * 1.6)
-                local v = vh and ncall("CREATE_VEHICLE", vh, cx, cy, z + 1.0, h + ((i == 1) and 25.0 or -40.0), false, false, false)
+                local vh = (i == 1) and vh1 or vh2
+                local lat, fwd, dh
+                if layout == 1 then
+                    lat, fwd, dh = (i == 1) and 0.4 or -0.3, (i == 1) and 2.6 or -2.6, (i == 1) and 8.0 or -6.0
+                elseif layout == 2 then
+                    lat, fwd, dh = (i == 1) and -1.4 or 2.4, (i == 1) and 0.0 or 1.5, (i == 1) and 12.0 or 88.0
+                else
+                    lat, fwd, dh = (i - 1.5) * 3.6, (i - 1.5) * 1.6, (i == 1) and 25.0 or -40.0
+                end
+                local cx, cy = offsetXY(x, y, h, lat, fwd)
+                local v = vh and ncall("CREATE_VEHICLE", vh, cx, cy, z + 1.0, h + dh, false, false, false)
                 if type(v) == "number" and v ~= 0 then
                     ncall("SET_ENTITY_AS_MISSION_ENTITY", v, true, true)
                     track(v)
                     ncall("SET_VEHICLE_ON_GROUND_PROPERLY", v)
+                    ncall("SET_VEHICLE_DAMAGE", v, 0.0, 1.8, 0.3, 300.0, 100.0, true)   -- penyok depan
+                    ncall("SET_VEHICLE_BODY_HEALTH", v, 450.0)
                     ncall("SET_VEHICLE_ENGINE_HEALTH", v, 150.0)
                     ncall("SET_VEHICLE_ENGINE_ON", v, false, true, true)
                     ncall("SET_VEHICLE_INDICATOR_LIGHTS", v, 0, true)
@@ -9788,7 +9833,22 @@ local function createPolisi()
                 C.phase, C.call, C.loc = "idle", nil, nil
                 scheduleNext(CFG.declineGapMs)
             end)
-            if distToPoint(me, C.loc.x, C.loc.y, C.loc.z) <= CFG.spawnDist then
+            local isCrash = C.call and C.call.kind == "crash"
+            local dd
+            if isCrash then
+                local ddx, ddy = C.loc.x - px, C.loc.y - py
+                dd = math.sqrt(ddx * ddx + ddy * ddy)   -- 2D: z titik kasar bisa meleset
+                if not C.loc.fixed and dd <= 450.0 and t >= (C.fixAt or 0) then
+                    C.fixAt = t + 1000
+                    C.fixTry = (C.fixTry or 0) + 1
+                    if not C.fixLoc(me, px, py, pz) and C.fixTry >= 6 then
+                        C.loc.fixed = true   -- menyerah merapikan: pakai titik apa adanya (spawnScene coba tempel ke jalan lagi)
+                    end
+                end
+            else
+                dd = distToPoint(me, C.loc.x, C.loc.y, C.loc.z)
+            end
+            if dd <= CFG.spawnDist and (not isCrash or C.loc.fixed) then
                 if C.falseCall then
                     finishCall("~y~[Patroli] Laporan PALSU - tidak ada apa-apa di TKP. Kode 4.", false)
                 else
@@ -11461,27 +11521,9 @@ local function createPolisi()
             blip(false)
         end
 
-        -- diagnosa: jelaskan kenapa tombol tilang tidak muncul
-        function T.why(me, dv)
-            local msg
-            if not CFG.divs[dv] then msg = "Seragam bukan Polantas (" .. tostring(dv) .. ")."
-            elseif vehOf(me) then msg = "Turun dari kendaraan dulu."
-            else
-                local px, py, pz = getCoords(me)
-                local v = px and ncall("GET_CLOSEST_VEHICLE", px, py, pz, CFG.nearDist, 0, 70)
-                if type(v) ~= "number" or v == 0 then msg = "Tidak ada kendaraan dalam " .. CFG.nearDist .. " m."
-                elseif not T.okVeh(v) then msg = "Kendaraan ini tidak bisa ditilang (tanpa pengemudi / bukan lalu lintas biasa)."
-                else msg = "Kendaraan cocok. Tekan D-pad Kanan." end
-            end
-            notify("~y~[Tilang] " .. msg)
-        end
-
         function T.tick(me)
             local E = Polisi.ext
             local dv = E and E.div and E.div()
-            if not T.cand and not T.panel then
-                Polisi.im.add("tilang_cek", 45, "Cek kenapa tilang tidak muncul", function() T.why(me, dv) end)
-            end
             if not CFG.divs[dv] then
                 if T.live then T.reset(); T.live = false end
                 return
