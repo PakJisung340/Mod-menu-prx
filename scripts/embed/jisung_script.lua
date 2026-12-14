@@ -10520,6 +10520,7 @@ local function createPolisi()
 
         local T = {
             pulled = {}, tickets = {}, leavers = {}, job = nil, panel = nil, live = false,
+            holds = {}, holdAt = 0, seized = {},
             nextScanAt = 0, nextPullAt = 0, cand = nil, pullCand = nil,
             stats = { tickets = 0, towed = 0, fines = 0, warn = 0 },
         }
@@ -11017,79 +11018,381 @@ local function createPolisi()
             end
         end
 
+        ---------------- TILANG ALA polisi_job.lua ----------------
+        -- Alur (sama seperti polisi_job): dekat kendaraan -> D-pad KANAN = [>] TILANG -> kendaraan dihentikan ->
+        --   Periksa Surat (SIM/STNK acak) | Buat Tilang (pilih pasal -> slip BIRU / MERAH) | Lepas (teguran).
+        --   Slip MERAH = kendaraan disita, pengemudi turun; dekati mobil + D-pad KANAN = PANGGIL DEREK.
+        -- Syarat muncul: jalan kaki, kendaraan lalu lintas biasa berpengemudi <= nearDist (kecepatan TIDAK dibatasi).
+        CFG.nearDist, CFG.inspectDist, CFG.speedLimit = 5.0, 15.0, 60.0
+        CFG.chanceNoSim, CFG.chanceSimLeft, CFG.chanceNoStnk = 0.10, 0.20, 0.30
+        CFG.holdMax, CFG.maxHolds, CFG.maxSeized = 120000, 6, 5
+        CFG.stopForceMs, CFG.stopDecel = 8000, 3.0
+        CFG.rpPerDollar = 1000      -- denda Rp -> komisi pemain dalam $ (Rp250.000 = $250)
+
+        local PEL = {
+            { key = "helm",      label = "Tidak pakai helm",      denda = 250000 },
+            { key = "sabuk",     label = "Tidak pakai sabuk",     denda = 250000 },
+            { key = "sim0",      label = "Tidak punya SIM",       denda = 1000000 },
+            { key = "sim",       label = "Tidak bawa SIM",        denda = 250000 },
+            { key = "stnk",      label = "Tidak bawa STNK",       denda = 500000 },
+            { key = "rambu",     label = "Langgar rambu / marka", denda = 500000 },
+            { key = "lampu",     label = "Terobos lampu merah",   denda = 500000 },
+            { key = "arus",      label = "Melawan arus",          denda = 500000 },
+            { key = "speed",     label = "Melebihi batas laju",   denda = 500000 },
+            { key = "boncengan", label = "Boncengan > 2",         denda = 250000 },
+            { key = "knalpot",   label = "Knalpot tidak standar", denda = 250000 },
+        }
+        local function fmtRp(n)
+            local s = tostring(math.floor(n))
+            local out = (s:reverse():gsub("(%d%d%d)", "%1.")):reverse()
+            if out:sub(1, 1) == "." then out = out:sub(2) end
+            return "Rp" .. out
+        end
+        local function rb(n) return math.floor(n / 1000) .. "rb" end
+        local function isTrafficClass(cls)
+            return type(cls) == "number" and (cls <= 12 or cls == 17 or cls == 20)
+        end
+        local function pickedTotal(rec)
+            local total, n = 0, 0
+            for _, v in ipairs(PEL) do
+                if rec.picked[v.key] then total, n = total + v.denda, n + 1 end
+            end
+            return total, n
+        end
+
+        -- kendaraan yang boleh ditilang: lalu lintas biasa + ada pengemudi (atau mobil sitaan yang menunggu derek)
+        function T.okVeh(v)
+            if type(v) ~= "number" or v == 0 or not exists(v) then return false end
+            if not truthy(ncall("IS_ENTITY_A_VEHICLE", v)) then return false end
+            if not isTrafficClass(ncall("GET_VEHICLE_CLASS", v)) then return false end
+            local E = Polisi.ext
+            if E and E.veh == v then return false end
+            if T.job and T.job.truck == v then return false end
+            for _, s in ipairs(C.sus or {}) do if s.veh == v then return false end end
+            for _, e in ipairs(C.ents or {}) do if e == v then return false end end
+            local tk = T.tickets[v]
+            if tk then return not tk.towed end
+            return driverOf(v) ~= nil
+        end
+
+        ---------------- TAHAN KENDARAAN ----------------
+        local function holdApply(rec)
+            ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", rec.drv, true)
+            ncall("TASK_VEHICLE_TEMP_ACTION", rec.drv, rec.veh, 27, 10000)
+            ncall("BRING_VEHICLE_TO_HALT", rec.veh, 5.0, 10, false)
+            ncall("SET_VEHICLE_BRAKE_LIGHTS", rec.veh, true)
+            rec.brakeAt = now()
+        end
+
+        function T.releaseRec(rec)
+            if rec.released then return end
+            rec.released = true
+            if exists(rec.veh) then
+                ncall("FREEZE_ENTITY_POSITION", rec.veh, false)
+                ncall("SET_VEHICLE_BRAKE_LIGHTS", rec.veh, false)
+            end
+            if rec.drv and exists(rec.drv) then ncall("CLEAR_PED_TASKS", rec.drv) end
+            T.release(rec.veh, rec.drv)
+        end
+
+        -- slip merah: mobil disita (rem tangan, mesin mati, hazard), pengemudi turun & pergi
+        function T.seize(rec)
+            rec.released = true
+            local v, d = rec.veh, rec.drv
+            if exists(v) then
+                ncall("FREEZE_ENTITY_POSITION", v, false)
+                ncall("SET_VEHICLE_HANDBRAKE", v, true)
+                ncall("SET_VEHICLE_ENGINE_ON", v, false, true, true)
+                ncall("SET_VEHICLE_BRAKE_LIGHTS", v, false)
+                ncall("SET_VEHICLE_INDICATOR_LIGHTS", v, 0, true)
+                ncall("SET_VEHICLE_INDICATOR_LIGHTS", v, 1, true)
+            end
+            if d and exists(d) and exists(v) then
+                ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", d, true)
+                ncall("CLEAR_PED_TASKS", d)
+                ncall("TASK_LEAVE_VEHICLE", d, v, 0)
+                T.leavers[#T.leavers + 1] = { ped = d, at = now() }   -- 5 dtk kemudian jalan pergi (leaversTick)
+            end
+            T.seized[#T.seized + 1] = v
+            if #T.seized > CFG.maxSeized then
+                local old = table.remove(T.seized, 1)
+                if not (T.job and T.job.veh == old) then
+                    T.tickets[old] = nil
+                    if exists(old) then hideEntity(old) end
+                end
+            end
+        end
+
+        function T.holdsTick(t)
+            if #T.holds == 0 or t < T.holdAt then return end
+            T.holdAt = t + 400
+            local cur = T.panel and T.panel.rec
+            for i = #T.holds, 1, -1 do
+                local rec = T.holds[i]
+                local drop = rec.released
+                if not drop then
+                    if not exists(rec.veh) or not exists(rec.drv)
+                        or truthy(ncall("IS_PED_DEAD_OR_DYING", rec.drv, true)) then
+                        drop = true
+                    elseif t - rec.at > CFG.holdMax and rec ~= cur then
+                        T.releaseRec(rec)
+                        drop = true
+                    else
+                        if t - rec.brakeAt > 8000 then holdApply(rec) end
+                        local sp = ncall("GET_ENTITY_SPEED", rec.veh)
+                        if type(sp) == "number" and sp < 0.5 then
+                            ncall("SET_VEHICLE_HANDBRAKE", rec.veh, true)
+                            ncall("SET_VEHICLE_ENGINE_ON", rec.veh, false, true, true)
+                            ncall("SET_VEHICLE_BRAKE_LIGHTS", rec.veh, true)
+                        elseif type(sp) == "number" and t - rec.at < CFG.stopForceMs then
+                            ncall("SET_VEHICLE_FORWARD_SPEED", rec.veh, math.max(0.0, sp - CFG.stopDecel))
+                        elseif type(sp) == "number" then
+                            ncall("FREEZE_ENTITY_POSITION", rec.veh, true)   -- masih bandel: bekukan (dilepas saat release)
+                        end
+                    end
+                end
+                if drop then
+                    if rec == cur then T.panel = nil end
+                    table.remove(T.holds, i)
+                end
+            end
+        end
+
+        -- hentikan kendaraan (kalau sudah ditahan: pakai data yang sama)
+        function T.stopVehicle(tg)
+            for _, r in ipairs(T.holds) do
+                if r.veh == tg.veh and not r.released then return r end
+            end
+            if #T.holds >= CFG.maxHolds then
+                notify("~y~[Polantas] Terlalu banyak kendaraan ditahan. Lepas dulu sebagian.")
+                return nil
+            end
+            local sp = speedOf(tg.veh) * 3.6
+            local rec = {
+                veh = tg.veh, drv = tg.drv, tg = tg, at = now(), brakeAt = 0,
+                bike = tg.bike, kind = tg.bike and "Motor" or "Mobil", plate = tg.plate,
+                speed = sp, checked = false, picked = {}, released = false,
+            }
+            holdApply(rec)
+            ncall("SET_VEHICLE_INDICATOR_LIGHTS", tg.veh, 1, true)   -- sein kiri: menepi
+            T.holds[#T.holds + 1] = rec
+            notify("~y~[Polantas] Kendaraan diberhentikan: " .. rec.kind .. " " .. rec.plate
+                .. " (" .. math.floor(sp) .. " km/j). Dekati pengemudi.")
+            return rec
+        end
+
+        -- pemeriksaan surat: sebagian nyata (helm, kecepatan), sebagian acak (SIM, STNK)
+        function T.inspect(rec)
+            if rec.checked then return end
+            rec.checked = true
+            T.stats.checked = (T.stats.checked or 0) + 1
+            local found = {}
+            local function add(key) found[#found + 1] = key; rec.picked[key] = true end
+            if rec.speed > CFG.speedLimit then add("speed") end
+            if rec.bike then
+                if exists(rec.drv) and not truthy(ncall("IS_PED_WEARING_HELMET", rec.drv)) then add("helm") end
+                if math.random() < 0.08 then add("knalpot") end
+            else
+                if math.random() < 0.12 then add("sabuk") end
+            end
+            local r, simMsg = math.random(), nil
+            if r < CFG.chanceNoSim then
+                add("sim0"); simMsg = "~r~[SIM] Pengemudi TIDAK punya SIM."
+            elseif r < CFG.chanceNoSim + CFG.chanceSimLeft then
+                add("sim"); simMsg = "~r~[SIM] Pengemudi punya SIM tapi TIDAK dibawa."
+            else
+                simMsg = "~g~[SIM] Pengemudi PUNYA SIM dan bisa menunjukkannya."
+            end
+            local stnkMsg
+            if math.random() < CFG.chanceNoStnk then
+                add("stnk"); stnkMsg = "~r~[STNK] STNK TIDAK ada / tidak bisa ditunjukkan."
+            else
+                stnkMsg = "~g~[STNK] STNK ADA dan masih berlaku."
+            end
+            notify(simMsg)
+            notify(stnkMsg)
+            local others = {}
+            for _, v in ipairs(PEL) do
+                if rec.picked[v.key] and v.key ~= "sim0" and v.key ~= "sim" and v.key ~= "stnk" then
+                    others[#others + 1] = v.label
+                end
+            end
+            if #others > 0 then notify("~y~[Periksa] Temuan lain: " .. table.concat(others, ", "))
+            elseif #found == 0 then notify("~g~[Periksa] Kelengkapan kendaraan juga lengkap.") end
+        end
+
+        function T.issueSlip(rec, kind)
+            local total, n = pickedTotal(rec)
+            if n == 0 then
+                notify("~r~[Tilang] Belum ada pelanggaran yang dipilih.")
+                return
+            end
+            local usd = math.floor(total / CFG.rpPerDollar)
+            T.stats.tickets = T.stats.tickets + 1
+            T.stats.fines = T.stats.fines + usd
+            local com = math.floor(usd * CFG.commission)
+            if com > 0 then addMoney(com) end
+            if kind == "biru" then
+                notify("~b~[Tilang] Slip BIRU " .. rec.kind .. " " .. rec.plate .. " | " .. n .. " pasal | "
+                    .. fmtRp(total) .. (com > 0 and (" | komisi $" .. com) or ""))
+                notify("~b~[Tilang] Pelanggar bayar denda lewat bank, tanpa sidang.")
+                T.releaseRec(rec)
+            else
+                notify("~r~[Tilang] Slip MERAH " .. rec.kind .. " " .. rec.plate .. " | " .. n .. " pasal | maks. "
+                    .. fmtRp(total) .. (com > 0 and (" | komisi $" .. com) or ""))
+                notify("~r~[Tilang] Kendaraan DISITA. Dekati mobil dan tekan D-pad Kanan untuk memanggil derek.")
+                T.tickets[rec.veh] = { plate = rec.plate, name = rec.kind, fine = usd, viol = n .. " pasal",
+                                       at = now(), towed = false }
+                T.seize(rec)
+            end
+            T.panel = nil
+        end
+
         ---------------- PANEL ----------------
         function T.openPanel(tg)
             local tk = T.tickets[tg.veh]
-            T.panel = { tg = tg, cur = tk and 2 or 1, vi = 1, act = 1, list = violFor(tg) }
+            if tk then
+                T.panel = { tg = tg, screen = "tk", cur = 2 }
+                return
+            end
+            local rec = T.stopVehicle(tg)
+            if not rec then return end
+            T.panel = { tg = tg, rec = rec, screen = "stop", cur = 1 }
+        end
+
+        function T.startTask(label, ms, fn)
+            local P = T.panel
+            if not P or P.task then return end
+            P.task = { label = label, at = now(), endAt = now() + ms, fn = fn }
+            local me = ncall("PLAYER_PED_ID")
+            if me and not vehOf(me) then
+                ncall("TASK_START_SCENARIO_IN_PLACE", me, "WORLD_HUMAN_CLIPBOARD", 0, true)
+                P.task.scn = true
+            end
         end
 
         function T.panelTick(me)
             local P = T.panel
             local v = P.tg.veh
-            if not exists(v) or vehOf(me) or distBetween(me, v) > CFG.talkDist + 4.0 then
+            if not exists(v) or vehOf(me) or distBetween(me, v) > CFG.inspectDist
+                or (P.rec and P.rec.released) then
+                if P.task and P.task.scn then ncall("CLEAR_PED_TASKS", me) end
                 T.panel = nil
                 return
             end
             for _, c in ipairs(PANEL_KEYS) do ncall("DISABLE_CONTROL_ACTION", 0, c, true) end
-            local tk = T.tickets[v]
-            local rows
-            if not tk then
-                local vio = P.list[P.vi]
-                local acts = P.tg.parked and ACT_PARKED or ACT_DRIVER
-                rows = {
-                    "Langgar: < " .. vio.name .. " >",
-                    "Tindakan: < " .. acts[P.act] .. " >",
-                    "TERBITKAN  ($" .. vio.fine .. ")",
-                }
-            else
+            local E = Polisi.ext
+            local draw = E and E.drawPanel
+            local rec = P.rec
+
+            -- progres (periksa SIM/STNK, tulis slip)
+            if P.task then
+                local K = P.task
+                local frac = math.min(1.0, (now() - K.at) / math.max(1, K.endAt - K.at))
+                if draw then draw("TILANG  " .. P.tg.plate, { K.label .. " " .. math.floor(frac * 100) .. "%" }, 1, "Bulat: batal") end
+                if Polisi.im.back() then
+                    if K.scn then ncall("CLEAR_PED_TASKS", me) end
+                    P.task = nil
+                    notify("~y~[Polantas] Dibatalkan")
+                elseif now() >= K.endAt then
+                    if K.scn then ncall("CLEAR_PED_TASKS", me) end
+                    P.task = nil
+                    K.fn()
+                end
+                return
+            end
+
+            local rows, title = {}, "TILANG  " .. P.tg.plate
+            if P.screen == "tk" then
+                local tk = T.tickets[v]
+                if not tk then T.panel = nil; return end
                 local towing = T.job and T.job.veh == v
                 rows = {
-                    P.tg.name .. "  ditilang $" .. tk.fine,
+                    P.tg.name .. "  disita $" .. tk.fine,
                     towing and "BATALKAN DEREK" or (tk.towed and "Sudah diderek" or "PANGGIL DEREK"),
                     "Tutup",
                 }
+            elseif P.screen == "stop" then
+                local _, n = pickedTotal(rec)
+                rows = {
+                    "Periksa Surat & Kelengkapan" .. (rec.checked and "  [OK]" or ""),
+                    "Buat Tilang" .. ((n > 0) and ("  (" .. n .. " pasal)") or ""),
+                    "Lepas (Teguran Lisan)",
+                }
+            else   -- "pel"
+                title = "PELANGGARAN  " .. P.tg.plate
+                for _, pv in ipairs(PEL) do
+                    rows[#rows + 1] = (rec.picked[pv.key] and "[X] " or "[  ] ") .. pv.label .. "  " .. rb(pv.denda)
+                end
+                local total = pickedTotal(rec)
+                rows[#rows + 1] = "Terbitkan Slip BIRU  " .. rb(total)
+                rows[#rows + 1] = "Terbitkan Slip MERAH (sidang)"
             end
-            local E = Polisi.ext
-            if E and E.drawPanel then
-                E.drawPanel("TILANG  " .. P.tg.plate, rows, P.cur, "Atas/Bawah  X pilih  Bulat kembali")
-            end
+            if draw then draw(title, rows, P.cur, "Atas/Bawah  X pilih  Bulat kembali") end
+
             local n = #rows
+            if P.cur > n then P.cur = n end
             if ctrlPressed(173) then P.cur = P.cur % n + 1
             elseif ctrlPressed(172) then P.cur = (P.cur - 2) % n + 1 end
-            local step = 0
-            local ok = Polisi.im.sel()
-            if ok and not tk and P.cur < 3 then step, ok = 1, false end
-            if step ~= 0 and not tk then
-                if P.cur == 1 then
-                    P.vi = ((P.vi - 1 + step) % #P.list) + 1
-                elseif P.cur == 2 then
-                    local a = P.tg.parked and #ACT_PARKED or #ACT_DRIVER
-                    P.act = ((P.act - 1 + step) % a) + 1
-                end
+
+            if Polisi.im.back() then
+                if P.screen == "pel" then P.screen, P.cur = "stop", 2
+                else T.panel = nil end        -- kendaraan tetap ditahan (lepas otomatis setelah holdMax)
+                return
             end
-            if ok then
-                if not tk then
-                    T.issue(P.tg, P.list[P.vi], P.act)
-                    T.panel = nil
-                else
-                    if P.cur == 2 then
-                        if T.job and T.job.veh == v then
-                            T.cancelTow("~y~[Derek] Derek dibatalkan.")
-                        elseif T.job then
-                            notify("~y~[Derek] Derek masih bertugas untuk kendaraan lain.")
-                        elseif not tk.towed then
-                            T.evictDriver(P.tg)
-                            T.callTow(v)
-                            T.panel = nil
-                        else
-                            notify("~y~[Derek] Kendaraan ini sudah diderek.")
-                        end
-                    elseif P.cur == 3 then
+            if not Polisi.im.sel() then return end
+
+            if P.screen == "tk" then
+                local tk = T.tickets[v]
+                if P.cur == 2 then
+                    if T.job and T.job.veh == v then
+                        T.cancelTow("~y~[Derek] Derek dibatalkan.")
+                    elseif T.job then
+                        notify("~y~[Derek] Derek masih bertugas untuk kendaraan lain.")
+                    elseif not tk.towed then
+                        T.evictDriver(P.tg)
+                        T.callTow(v)
                         T.panel = nil
+                    else
+                        notify("~y~[Derek] Kendaraan ini sudah diderek.")
+                    end
+                elseif P.cur == 3 then
+                    T.panel = nil
+                end
+            elseif P.screen == "stop" then
+                if P.cur == 1 then
+                    if rec.checked then
+                        notify("~y~[Polantas] Kendaraan ini sudah diperiksa.")
+                    else
+                        T.startTask("Memeriksa SIM / STNK...", 4000, function() T.inspect(rec) end)
+                    end
+                elseif P.cur == 2 then
+                    P.screen, P.cur = "pel", 1
+                else
+                    T.releaseRec(rec)
+                    notify("~y~[Polantas] Pengemudi diberi teguran lisan dan dipersilakan jalan.")
+                    T.panel = nil
+                end
+            else
+                if P.cur <= #PEL then
+                    local key = PEL[P.cur].key
+                    rec.picked[key] = (not rec.picked[key]) or nil
+                else
+                    local kind = (P.cur == #PEL + 1) and "biru" or "merah"
+                    local _, np = pickedTotal(rec)
+                    if np == 0 then
+                        notify("~r~[Tilang] Belum ada pelanggaran yang dipilih.")
+                    else
+                        T.startTask("Menulis slip tilang...", 2500, function()
+                            if rec.released or not exists(rec.veh) then
+                                notify("~y~[Tilang] Kendaraan sudah tidak ada / dilepas.")
+                                T.panel = nil
+                            else
+                                T.issueSlip(rec, kind)
+                            end
+                        end)
                     end
                 end
-            elseif Polisi.im.back() then
-                T.panel = nil
             end
         end
 
@@ -11111,28 +11414,28 @@ local function createPolisi()
         function T.reset()
             T.panel, T.cand, T.pullCand = nil, nil, nil
             if T.job then T.cancelTow(nil) end
+            for _, rec in ipairs(T.holds) do T.releaseRec(rec) end
             for v, P in pairs(T.pulled) do T.release(v, P.drv) end
-            T.pulled, T.tickets, T.leavers = {}, {}, {}
+            T.holds, T.seized, T.pulled, T.tickets, T.leavers = {}, {}, {}, {}, {}
             blip(false)
         end
 
-        -- diagnosa: jelaskan kenapa pilihan tilang tidak muncul
+        -- diagnosa: jelaskan kenapa tombol tilang tidak muncul
         function T.why(me, dv)
             local msg
             if not CFG.divs[dv] then msg = "Seragam bukan Polantas (" .. tostring(dv) .. ")."
             elseif C.phase ~= "idle" and C.phase ~= "wrap" then msg = "Masih ada panggilan aktif. Batalkan dulu."
             elseif vehOf(me) then msg = "Turun dari kendaraan dulu."
             else
-                local v = PolisiNearest(ncall, "GET_PED_NEARBY_VEHICLES", me, 20.0, function() return true end)
-                if not v then msg = "Game tidak membaca kendaraan di dekatmu."
-                elseif not ambientVeh(v) then msg = "Kendaraan ini bukan lalu lintas biasa."
-                elseif distBetween(me, v) > CFG.talkDist then
-                    msg = string.format("Terlalu jauh: %.1f m.", distBetween(me, v))
-                elseif speedOf(v) > 2.0 then msg = "Kendaraan masih bergerak."
-                else msg = "Kendaraan cocok. Coba buka menu lagi." end
+                local px, py, pz = getCoords(me)
+                local v = px and ncall("GET_CLOSEST_VEHICLE", px, py, pz, CFG.nearDist, 0, 70)
+                if type(v) ~= "number" or v == 0 then msg = "Tidak ada kendaraan dalam " .. CFG.nearDist .. " m."
+                elseif not T.okVeh(v) then msg = "Kendaraan ini tidak bisa ditilang (tanpa pengemudi / bukan lalu lintas biasa)."
+                else msg = "Kendaraan cocok. Tekan D-pad Kanan." end
             end
             notify("~y~[Tilang] " .. msg)
         end
+
         function T.tick(me)
             local E = Polisi.ext
             local dv = E and E.div and E.div()
@@ -11148,18 +11451,18 @@ local function createPolisi()
             if not px then return end
             if not T.live then
                 T.live = true
-                notify("~b~[Polantas] Tilang aktif: dekati kendaraan yang berhenti lalu D-pad Kanan = menu tilang/derek.")
+                notify("~b~[Polantas] Tilang aktif: dekati kendaraan lalu D-pad Kanan = TILANG.")
             end
             T.towTick(t, me)
             T.pulledTick(t, me)
             T.leaversTick(t)
+            T.holdsTick(t)
             T.drawStatus()
             local ph = C.phase
             if ph ~= "idle" and ph ~= "wrap" then T.panel = nil; return end   -- panggilan aktif: tilang bebas libur
             if T.panel then T.panelTick(me); return end
 
-            local pveh = vehOf(me)
-            if pveh then
+            if vehOf(me) then
                 T.cand, T.pullCand = nil, nil
                 return
             end
@@ -11170,21 +11473,18 @@ local function createPolisi()
             if t >= T.nextScanAt then
                 T.nextScanAt = t + CFG.scanMs
                 T.cand = nil
-                local v = ncall("GET_CLOSEST_VEHICLE", px, py, pz, CFG.talkDist + 1.5, 0, 70)
-                if ambientVeh(v) and distBetween(me, v) <= CFG.talkDist and speedOf(v) <= 2.0 then
-                    T.cand = v
-                else
-                    T.cand = PolisiNearest(ncall, "GET_PED_NEARBY_VEHICLES", me, CFG.talkDist, function(h)
-                        return ambientVeh(h) and speedOf(h) <= 2.0
-                    end)
+                local v = ncall("GET_CLOSEST_VEHICLE", px, py, pz, CFG.nearDist, 0, 70)
+                if not T.okVeh(v) then
+                    v = PolisiNearest(ncall, "GET_PED_NEARBY_VEHICLES", me, CFG.nearDist, function(h) return T.okVeh(h) end)
                 end
+                if T.okVeh(v) then T.cand = v end
             end
             local cv = T.cand
-            if cv and exists(cv) then
+            if cv and T.okVeh(cv) then
                 local tk = T.tickets[cv]
-                Polisi.im.add("tilang", 49, (tk and "Tilang / derek " or "Tilang ") .. plateOf(cv) .. " >", function()
+                Polisi.im.add("tilang", 30, tk and ("PANGGIL DEREK " .. plateOf(cv)) or ("TILANG " .. plateOf(cv)), function()
                     T.openPanel(makeTarget(cv))
-                end)
+                end, true)
             end
         end
 
@@ -13817,8 +14117,8 @@ local function createPolisi()
             return pressed(200) or pressed(202) or pressed(177)
         end
 
-        function IM.add(id, prio, label, fn)
-            IM.items[#IM.items + 1] = { id = id, prio = prio, label = label, fn = fn }
+        function IM.add(id, prio, label, fn, direct)
+            IM.items[#IM.items + 1] = { id = id, prio = prio, label = label, fn = fn, direct = direct }
         end
         function IM.hint(text) IM.tip = text end
         function IM.begin()
@@ -13875,12 +14175,19 @@ local function createPolisi()
             if #list == 0 then IM.open = false return end
 
             if not IM.open then
+                local first = list[1]
                 if IM.tip then
                     drawHelpText(IM.tip)
                 elseif #ctx > 0 then
-                    drawHelpText("~INPUT_FRONTEND_RIGHT~ Menu: " .. list[1].label)
+                    drawHelpText("~INPUT_FRONTEND_RIGHT~ " .. (first.direct and "" or "Menu: ") .. first.label)
                 end
-                if pressed(175) then IM.open, IM.cur, IM.curId = true, 1, list[1].id end
+                if pressed(175) then
+                    if first.direct and #ctx > 0 then
+                        first.fn()          -- aksi langsung (mis. TILANG): satu kali tekan, tanpa menu
+                    else
+                        IM.open, IM.cur, IM.curId = true, 1, first.id
+                    end
+                end
                 return
             end
 
