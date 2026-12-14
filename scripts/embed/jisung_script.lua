@@ -11221,7 +11221,7 @@ local function createPolisi()
             elseif #found == 0 then notify("~g~[Periksa] Kelengkapan kendaraan juga lengkap.") end
         end
 
-        function T.issueSlip(rec, kind)
+        function T.issueSlip(rec, kind, withTow)
             local total, n = pickedTotal(rec)
             if n == 0 then
                 notify("~r~[Tilang] Belum ada pelanggaran yang dipilih.")
@@ -11244,6 +11244,7 @@ local function createPolisi()
                 T.tickets[rec.veh] = { plate = rec.plate, name = rec.kind, fine = usd, viol = n .. " pasal",
                                        at = now(), towed = false }
                 T.seize(rec)
+                if withTow then T.callTow(rec.veh) end
             end
             T.panel = nil
         end
@@ -11264,10 +11265,24 @@ local function createPolisi()
             local P = T.panel
             if not P or P.task then return end
             P.task = { label = label, at = now(), endAt = now() + ms, fn = fn }
-            local me = ncall("PLAYER_PED_ID")
-            if me and not vehOf(me) then
-                ncall("TASK_START_SCENARIO_IN_PLACE", me, "WORLD_HUMAN_CLIPBOARD", 0, true)
-                P.task.scn = true
+        end
+
+        -- animasi pegang clipboard selama panel tilang (periksa / pelanggaran / slip) terbuka
+        function T.clipTick(me, t)
+            local want = T.panel ~= nil and T.panel.screen ~= "tk" and not vehOf(me)
+            if want then
+                if not T.clipOn then
+                    T.clipOn, T.clipAt = true, t + 1500
+                    ncall("TASK_START_SCENARIO_IN_PLACE", me, "WORLD_HUMAN_CLIPBOARD", 0, true)
+                elseif t >= T.clipAt then
+                    T.clipAt = t + 1500
+                    if not truthy(ncall("IS_PED_USING_ANY_SCENARIO", me)) then
+                        ncall("TASK_START_SCENARIO_IN_PLACE", me, "WORLD_HUMAN_CLIPBOARD", 0, true)
+                    end
+                end
+            elseif T.clipOn then
+                T.clipOn = false
+                ncall("CLEAR_PED_TASKS", me)
             end
         end
 
@@ -11327,6 +11342,7 @@ local function createPolisi()
                 local total = pickedTotal(rec)
                 rows[#rows + 1] = "Terbitkan Slip BIRU  " .. rb(total)
                 rows[#rows + 1] = "Terbitkan Slip MERAH (sidang)"
+                rows[#rows + 1] = "Slip MERAH + PANGGIL DEREK"
             end
             if draw then draw(title, rows, P.cur, "Atas/Bawah  X pilih  Bulat kembali") end
 
@@ -11379,6 +11395,7 @@ local function createPolisi()
                     rec.picked[key] = (not rec.picked[key]) or nil
                 else
                     local kind = (P.cur == #PEL + 1) and "biru" or "merah"
+                    local withTow = (P.cur == #PEL + 3)
                     local _, np = pickedTotal(rec)
                     if np == 0 then
                         notify("~r~[Tilang] Belum ada pelanggaran yang dipilih.")
@@ -11388,7 +11405,7 @@ local function createPolisi()
                                 notify("~y~[Tilang] Kendaraan sudah tidak ada / dilepas.")
                                 T.panel = nil
                             else
-                                T.issueSlip(rec, kind)
+                                T.issueSlip(rec, kind, withTow)
                             end
                         end)
                     end
@@ -11413,6 +11430,10 @@ local function createPolisi()
 
         function T.reset()
             T.panel, T.cand, T.pullCand = nil, nil, nil
+            if T.clipOn then
+                T.clipOn = false
+                ncall("CLEAR_PED_TASKS", ncall("PLAYER_PED_ID"))
+            end
             if T.job then T.cancelTow(nil) end
             for _, rec in ipairs(T.holds) do T.releaseRec(rec) end
             for v, P in pairs(T.pulled) do T.release(v, P.drv) end
@@ -11457,6 +11478,7 @@ local function createPolisi()
             T.pulledTick(t, me)
             T.leaversTick(t)
             T.holdsTick(t)
+            T.clipTick(me, t)
             T.drawStatus()
             local ph = C.phase
             if ph ~= "idle" and ph ~= "wrap" then T.panel = nil; return end   -- panggilan aktif: tilang bebas libur
