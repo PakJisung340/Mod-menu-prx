@@ -259,6 +259,44 @@ void plat_log(const char *msg)
     fclose(f);
 }
 
+extern int shv_flex_free(size_t *size) __asm__("sceKernelAvailableFlexibleMemorySize");
+extern int shv_direct_free(int64_t start, int64_t end, size_t align, int64_t *phys, size_t *size)
+    __asm__("sceKernelAvailableDirectMemorySize");
+extern size_t shv_direct_total(void) __asm__("sceKernelGetDirectMemorySize");
+
+void plat_meminfo(long long *flex, long long *direct)
+{
+    size_t f = 0, d = 0;
+    int64_t phys = 0;
+    *flex = shv_flex_free(&f) == 0 ? (long long)f : -1;
+    /* direct: blok bebas TERBESAR, bukan total sisa */
+    *direct = shv_direct_free(0, (int64_t)shv_direct_total(), 0, &phys, &d) == 0 ? (long long)d : -1;
+}
+
+void plat_crashlog(const char *msg)
+{
+    static int started;
+    static long bytes;
+    const char *mode = "a";
+    FILE *f;
+    ensure_dir();
+    if (!started) {            /* tulisan pertama sesi ini: simpan catatan sesi sebelumnya */
+        started = 1;
+        remove(SHV_DIR "/crash_prev.log");
+        rename(SHV_DIR "/crash.log", SHV_DIR "/crash_prev.log");
+        mode = "w";
+    } else if (bytes > 256 * 1024) {
+        bytes = 0;
+        mode = "w";
+    }
+    f = fopen(SHV_DIR "/crash.log", mode);
+    if (!f) return;
+    fputs(msg, f);
+    fputc('\n', f);
+    fclose(f);
+    bytes += (long)strlen(msg) + 1;
+}
+
 int plat_read_file(const char *path, char **buf, size_t *len)
 {
     FILE *f = fopen(path, "rb");
