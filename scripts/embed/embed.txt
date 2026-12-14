@@ -1,9 +1,9 @@
 # urutan muat (satu nama file per baris)
+hide_bar.lua
 jisung_script.lua
 jisung_notif.lua
 jisung_menu.lua
 watermark.lua
 hud.lua
 kursi.lua
-hide_bar.lua
 crashlog.lua
