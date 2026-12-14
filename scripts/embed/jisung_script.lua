@@ -8931,6 +8931,34 @@ local function createPolisi()
             return true
         end
         function T.cuffIdle(ped) T.play(ped, "mp_arresting", "idle", 49, -1) end
+        -- ANIMASI DISPATCH KE RADIO (dipakai saat Panggil Mobil Polisi / Ambulans).
+        -- Polisi angkat radio bahu -> bicara -> turunkan. Flag 48/49 = animasi tubuh atas saja,
+        -- jadi polisi tetap bisa jalan / giring tahanan sambil memanggil.
+        T.RADIO = { dict = "random@arrests", enter = "generic_radio_enter", talk = "generic_radio_chatter",
+                    exit = "generic_radio_exit", enterMs = 900, talkMs = 3200, exitMs = 900 }
+        function T.radio(me, label)
+            if not exists(me) then return end
+            if truthy(ncall("IS_PED_IN_ANY_VEHICLE", me, false)) then return end   -- di kendaraan: lewati animasi
+            local R = T.RADIO
+            ncall("REQUEST_ANIM_DICT", R.dict)
+            if not truthy(ncall("HAS_ANIM_DICT_LOADED", R.dict)) then return end
+            T.radioId = (T.radioId or 0) + 1
+            local id = T.radioId   -- animasi baru membatalkan jadwal animasi lama
+            T.play(me, R.dict, R.enter, 48, R.enterMs)
+            notify("~b~[Radio] ~w~Pusat, unit patroli meminta " .. (label or "bantuan") .. "...")
+            T.later(R.enterMs, function()
+                if T.radioId ~= id or not exists(me) then return end
+                T.play(me, R.dict, R.talk, 49, -1)
+            end)
+            T.later(R.enterMs + R.talkMs, function()
+                if T.radioId ~= id or not exists(me) then return end
+                T.play(me, R.dict, R.exit, 48, R.exitMs)
+            end)
+            T.later(R.enterMs + R.talkMs + R.exitMs, function()
+                if T.radioId ~= id or not exists(me) then return end
+                pcall(ncall, "STOP_ANIM_TASK", me, R.dict, R.exit, 1.0)
+            end)
+        end
         function T.reset()
             T.open, T.s, T.timers, T.tr = false, nil, {}, nil
         end
@@ -9246,6 +9274,7 @@ local function createPolisi()
                     T.cuffIdle(s.ped)
                 end
                 T.open = false
+                T.radio(me, e.label)   -- animasi dispatch ke radio
                 notify("~b~[Patroli] Unit " .. e.label .. " diminta, menuju lokasimu." .. (s.grab and " Tahanan tetap kamu pegang, giring ke mobil saat tiba." or ""))
             elseif id == "release" then
                 if s.ambient then
