@@ -8118,12 +8118,14 @@ local function createPolisi()
         end
         if not b then
             b = ncall("ADD_BLIP_FOR_COORD", x, y, z)
-            if type(b) ~= "number" or b == 0 then return end
+            if not b or b == 0 or b == false then return end
             ncall("SET_BLIP_SPRITE", b, 161)
             ncall("SET_BLIP_SCALE", b, 1.0)
             ncall("SET_BLIP_AS_SHORT_RANGE", b, false)
             Polisi[C.blipKey] = b
         end
+        ncall("SET_BLIP_DISPLAY", b, 2)      -- tampil di peta utama + minimap
+        ncall("SET_BLIP_PRIORITY", b, 10)
         ncall("SET_BLIP_COORDS", b, x, y, z)
         ncall("SET_BLIP_COLOUR", b, colour)
         ncall("SET_BLIP_ALPHA", b, 255)
@@ -9943,6 +9945,13 @@ local function createPolisi()
                 C.phase = "enroute"
                 C.sus, C.backupUsed, C.backup = {}, false, nil
                 showCallBlip(C.loc.x, C.loc.y, C.loc.z, 1, "TKP: " .. C.call.title, true)
+                -- dispatch pertama kadang blip belum terbentuk: paksa coba lagi frame berikutnya + pasang waypoint
+                -- (pin & rute GPS di peta) sebagai cadangan.
+                if not Polisi[C.blipKey] then C.keepAt = 0 end
+                if (not Polisi[C.blipKey] or not C.wpDone) then
+                    C.wpDone = true
+                    ncall("SET_NEW_WAYPOINT", C.loc.x, C.loc.y)
+                end
                 notify("~g~[Patroli] Panggilan diterima. Menuju TKP: " .. C.loc.name)
                 if Polisi.ext and Polisi.ext.onAccept then pcall(Polisi.ext.onAccept, C.call) end
             end)
@@ -14321,6 +14330,11 @@ local function createPolisi()
         local function block(list)
             for _, c in ipairs(list) do ncall("DISABLE_CONTROL_ACTION", 0, c, true) end
         end
+        -- pukulan / serang (Bulat = melee di PS4): dimatikan selama menu terbuka dan ~0,5 dtk sesudah Bulat
+        -- ditekan, supaya tombol yang masih ditahan tidak terbaca sebagai pukulan begitu menu tertutup.
+        local MELEE = { 24, 25, 140, 141, 142, 143, 257, 263, 264 }
+        Polisi.meleeUntil = 0
+        function IM.holdMelee(ms) Polisi.meleeUntil = now() + (ms or 500) end
 
         -- SKEMA TOMBOL SEMUA MENU POLISI (menu interaksi, tahanan, tilang, radio, garasi, pilih seragam):
         --   D-pad KANAN = hanya BUKA menu | Atas/Bawah = pindah | X = pilih | Bulat = kembali/tutup
@@ -14330,7 +14344,12 @@ local function createPolisi()
         end
         function IM.back()
             block({ 200, 202, 177 })
-            return pressed(200) or pressed(202) or pressed(177)
+            block(MELEE)
+            if pressed(200) or pressed(202) or pressed(177) then
+                IM.holdMelee(500)
+                return true
+            end
+            return false
         end
 
         function IM.add(id, prio, label, fn, direct)
@@ -14343,6 +14362,7 @@ local function createPolisi()
             IM.busy = subMenuOpen()   -- tombol yang menutup sub-menu tidak boleh membuka menu ini lagi
         end
         function IM.tick()
+            if (Polisi.meleeUntil or 0) > now() or subMenuOpen() or IM.open then block(MELEE) end
             if not state.onDuty or state.swap then IM.open = false return end
             block({ 74, 175 })   -- lampu kendaraan tidak ikut menyala
             if IM.busy or subMenuOpen() then IM.open = false return end
@@ -14631,6 +14651,8 @@ local function createPolisi()
                 return
             end
             for _, c in ipairs(ST.KEYS) do ncall("DISABLE_CONTROL_ACTION", 0, c, true) end
+            for _, c in ipairs({ 143, 263, 264 }) do ncall("DISABLE_CONTROL_ACTION", 0, c, true) end
+            if Polisi.im and Polisi.im.holdMelee then Polisi.im.holdMelee(500) end
             local title, banner, rows = ST.rows()
             local n = #rows
             if n == 0 then ST.open = false return end
