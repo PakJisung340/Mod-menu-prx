@@ -19430,8 +19430,8 @@ local function createKite()
         Enabled        = true,
         ShowHud        = true,    -- false = tidak menggambar teks sama sekali (uji coba kalau curiga native teks)
 
-        -- Nama model prop, dicoba berurutan. "kite" = nama yang diminta; sisanya cadangan.
-        ModelNames     = { "kite", "prop_beachflag_01" },
+        -- Nama model prop. "kite" = nama yang diminta.
+        ModelNames     = { "kite" },
 
         -- Kontrol
         GrabControl    = 175,     -- panah kanan (INPUT_FRONTEND_RIGHT)
