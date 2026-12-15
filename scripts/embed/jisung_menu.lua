@@ -194,6 +194,15 @@ local PED_OFFSET = 1.0     -- titik tengah ped ~1.0 m di atas telapak kaki. Kala
                            -- kecilkan (0.9), kalau kaki menancap besarkan (1.1)
 local TP_TIMEOUT = 12000   -- ms. PS4 butuh waktu streaming peta, 5 detik sering kurang
 local PRELOAD_MS = 4500      -- JISUNG PATCH: maks waktu memuat peta tujuan SEBELUM pindah (pemain masih di tempat asal)
+-- JISUNG PATCH v2: teleport waypoint cara "turun bertahap" (teknik standar mod menu GTA V).
+-- Pemain dipindah ke atas titik tujuan, lalu diturunkan tiap frame (DESCEND_STEP m) sambil
+-- REQUEST_COLLISION_AT_COORD, sampai GET_GROUND_Z_FOR_3D_COORD membaca tanah. Karena pemainnya sendiri
+-- yang ada di dekat tujuan, peta ikut dimuat game di sekitar pemain (lebih andal daripada preload sphere).
+-- Kalau mau kembali ke cara preload lama, ubah TP_USE_PRELOAD jadi true.
+local TP_USE_PRELOAD = false
+local DESCEND_START = 1000.0
+local DESCEND_STEP  = 25.0
+local DESCEND_MIN   = -50.0
 local tp
 
 -- JISUNG PATCH: cara lama (cadangan) = tahan pemain di z=1000 sampai tanah ketemu. Area muat peta
@@ -218,9 +227,14 @@ local function startTeleport(x, y, z, label, search)
         -- JISUNG PATCH: muat peta tujuan DULU saat pemain masih di tempat asal. Begitu tanah terbaca,
         -- pemain langsung pindah ke tanah (tidak mampir melayang di ketinggian 1000 m).
         -- Kalau gagal / terlalu lama, jatuh ke cara lama (startHover).
-        call("NEW_LOAD_SCENE_STOP")
-        local ok = call("NEW_LOAD_SCENE_START_SPHERE", x, y, 60.0, 250.0, 0)
-        if ok == false then startHover(tp) else tp.phase = "preload" end
+        if TP_USE_PRELOAD then
+            call("NEW_LOAD_SCENE_STOP")
+            local ok = call("NEW_LOAD_SCENE_START_SPHERE", x, y, 60.0, 250.0, 0)
+            if ok == false then startHover(tp) else tp.phase = "preload" end
+        else
+            tp.phase, tp.dz, tp.lastGz, tp.hits = "descend", DESCEND_START, nil, 0
+            call("SET_ENTITY_COORDS_NO_OFFSET", e, x, y, DESCEND_START, false, false, false)
+        end
     else
         call("SET_ENTITY_COORDS_NO_OFFSET", e, x, y, z, false, false, false)
     end
@@ -302,6 +316,37 @@ local function stepTeleport()
             call("SET_ENTITY_COORDS_NO_OFFSET", t.e, t.x, t.y, t.z, false, false, false)
             endTeleport("Teleport: " .. t.label)
         end
+        return
+    end
+
+    -- JISUNG PATCH v2 fase "descend": turun bertahap dari DESCEND_START sampai tanah terbaca konsisten
+    if t.phase == "descend" then
+        if elapsed > TP_TIMEOUT then
+            -- jangan tinggalkan pemain melayang: kembalikan ke posisi awal
+            if t.ox then call("SET_ENTITY_COORDS_NO_OFFSET", t.e, t.ox, t.oy, t.oz, false, false, false) end
+            endTeleport("Teleport " .. t.label .. ": tanah tidak ditemukan, dikembalikan")
+            return
+        end
+        local pt = getPtr()
+        local z = t.dz
+        call("SET_ENTITY_COORDS_NO_OFFSET", t.e, t.x, t.y, z, false, false, false)
+        call("REQUEST_COLLISION_AT_COORD", t.x, t.y, z)
+        local found
+        if pt and call("GET_GROUND_Z_FOR_3D_COORD", t.x, t.y, z, pt, false, false) then
+            found = native.peek(pt, "f32")
+        end
+        if found and found > -90.0 then
+            if t.lastGz and math.abs(found - t.lastGz) < 0.5 then t.hits = t.hits + 1 else t.hits = 1 end
+            t.lastGz = found
+            if t.hits >= 2 then
+                t.gz, t.phase, t.tSettle = found, "settle", now()
+                snapToGround(t, found)
+            end
+            return        -- tahan di ketinggian ini satu frame lagi untuk konfirmasi
+        end
+        t.hits, t.lastGz = 0, nil
+        t.dz = z - DESCEND_STEP
+        if t.dz < DESCEND_MIN then t.dz = DESCEND_START end   -- ulang dari atas (peta mungkin sudah termuat)
         return
     end
 
