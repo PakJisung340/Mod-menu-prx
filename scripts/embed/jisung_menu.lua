@@ -193,7 +193,19 @@ end
 local PED_OFFSET = 1.0     -- titik tengah ped ~1.0 m di atas telapak kaki. Kalau masih melayang
                            -- kecilkan (0.9), kalau kaki menancap besarkan (1.1)
 local TP_TIMEOUT = 12000   -- ms. PS4 butuh waktu streaming peta, 5 detik sering kurang
+local PRELOAD_MS = 4500      -- JISUNG PATCH: maks waktu memuat peta tujuan SEBELUM pindah (pemain masih di tempat asal)
 local tp
+
+-- JISUNG PATCH: cara lama (cadangan) = tahan pemain di z=1000 sampai tanah ketemu. Area muat peta
+-- dinaikkan (z=450, r=450 = tanah 0..900 m) karena yang lama (z=60, r=250) tidak menjangkau tanah
+-- di atas ~310 m (Gunung Chiliad dsb.) sehingga peta tidak pernah termuat dan pemain menggantung.
+local function startHover(t)
+    t.phase, t.t0, t.probe, t.hits, t.lastGz = nil, now(), 1000.0, 0, nil
+    call("NEW_LOAD_SCENE_STOP")
+    call("NEW_LOAD_SCENE_START_SPHERE", t.x, t.y, 450.0, 450.0, 0)
+    call("SET_ENTITY_COORDS_NO_OFFSET", t.e, t.x, t.y, t.z, false, false, false)
+end
+
 local function startTeleport(x, y, z, label, search)
     local p = ped()
     local v = curVeh()
@@ -202,10 +214,15 @@ local function startTeleport(x, y, z, label, search)
     tp = { x = x, y = y, z = z, e = e, isVeh = v ~= nil, t0 = now(), label = label,
            probe = 1000.0, search = search, hits = 0, ox = ox, oy = oy, oz = oz }
     call("FREEZE_ENTITY_POSITION", e, true)
-    call("SET_ENTITY_COORDS_NO_OFFSET", e, x, y, z, false, false, false)
     if search then
+        -- JISUNG PATCH: muat peta tujuan DULU saat pemain masih di tempat asal. Begitu tanah terbaca,
+        -- pemain langsung pindah ke tanah (tidak mampir melayang di ketinggian 1000 m).
+        -- Kalau gagal / terlalu lama, jatuh ke cara lama (startHover).
         call("NEW_LOAD_SCENE_STOP")
-        call("NEW_LOAD_SCENE_START_SPHERE", x, y, 60.0, 250.0, 0)   -- paksa peta sekitar tujuan dimuat
+        local ok = call("NEW_LOAD_SCENE_START_SPHERE", x, y, 60.0, 250.0, 0)
+        if ok == false then startHover(tp) else tp.phase = "preload" end
+    else
+        call("SET_ENTITY_COORDS_NO_OFFSET", e, x, y, z, false, false, false)
     end
 end
 
@@ -284,6 +301,33 @@ local function stepTeleport()
         if (loaded and elapsed > 300) or elapsed > 2500 then
             call("SET_ENTITY_COORDS_NO_OFFSET", t.e, t.x, t.y, t.z, false, false, false)
             endTeleport("Teleport: " .. t.label)
+        end
+        return
+    end
+
+    -- JISUNG PATCH fase 0 = "preload": pemain masih di tempat asal (dibekukan) sambil peta tujuan dimuat.
+    -- Begitu tanah tujuan terbaca konsisten, langsung pindah ke tanah (masuk fase settle di bawah).
+    if t.phase == "preload" then
+        local pt = getPtr()
+        local sceneLoaded = call("IS_NEW_LOAD_SCENE_LOADED")
+        if sceneLoaded and not t.sceneAt then t.sceneAt = now() end
+        local found
+        if pt and call("GET_GROUND_Z_FOR_3D_COORD", t.x, t.y, 1000.0, pt, false, false) then
+            found = native.peek(pt, "f32")
+        end
+        if found then
+            if t.lastGz and math.abs(found - t.lastGz) < 0.5 then t.hits = t.hits + 1 else t.hits = 1 end
+            t.lastGz = found
+            if t.hits >= 3 and (sceneLoaded or elapsed > PRELOAD_MS / 2) then
+                t.gz, t.phase, t.tSettle = found, "settle", now()
+                snapToGround(t, found)
+                return
+            end
+        else
+            t.hits, t.lastGz = 0, nil
+        end
+        if elapsed > PRELOAD_MS or (t.sceneAt and now() - t.sceneAt > 800) then
+            startHover(t)          -- cara langsung gagal: pakai cara lama
         end
         return
     end
