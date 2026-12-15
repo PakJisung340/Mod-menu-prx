@@ -1142,8 +1142,13 @@ local function drawMenu()
         if right then text(right, x0 + w - 0.008, y - 0.016, 0.35, sel and WHITE or col, 255, 4, "right") end
         y = y + CFG.rowH
     end
-    rect(CFG.x, y + 0.004, w, 0.026, DARK, 235)
-    text("~INPUT_FRONTEND_UP~~INPUT_FRONTEND_DOWN~ Pilih   ~INPUT_FRONTEND_LEFT~~INPUT_FRONTEND_RIGHT~ Ubah   ~INPUT_FRONTEND_ACCEPT~ OK   ~INPUT_FRONTEND_CANCEL~ Kembali", CFG.x, y - 0.008, 0.30, GREY, 255, 4, "center")
+    -- bilah petunjuk tombol: latar menempel di bawah baris terakhir, tinggi & lebarnya menutupi seluruh ikon tombol
+    local foot, fs = "~INPUT_FRONTEND_UP~~INPUT_FRONTEND_DOWN~ Pilih  ~INPUT_FRONTEND_LEFT~~INPUT_FRONTEND_RIGHT~ Ubah  ~INPUT_FRONTEND_ACCEPT~ OK  ~INPUT_FRONTEND_CANCEL~ Kembali", 0.27
+    local fw = w
+    local ce = JISUNG_ICONS and JISUNG_ICONS._cache and JISUNG_ICONS._cache[foot]   -- lebar asli teks+ikon (frame sebelumnya)
+    if ce and ce.total and ce.total + 0.016 > fw then fw = ce.total + 0.016 end
+    rect(CFG.x, y + 0.002, fw, 0.042, DARK, 235)
+    text(foot, CFG.x, y - 0.013, fs, GREY, 255, 4, "center")
 end
 
 local function drawToasts()
