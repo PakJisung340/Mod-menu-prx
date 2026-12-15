@@ -22,13 +22,20 @@
 ]]
 
 local HIDE_BAR = {
-    Enabled = true,
+    -- false = bar HP/Armor bawaan GTA TAMPIL (script ini tidak menyentuh minimap sama sekali).
+    -- true  = bar bawaan disembunyikan (hanya bar buatan hud.lua yang terlihat).
+    Enabled = false,
     Mode    = 3,      -- 3 = sembunyikan bar HP + Armor (sama seperti kode asli)
     Restore = 0,      -- nilai saat dimatikan: 0 = tampilkan lagi
 
     -- Bar bawaan bisa muncul lagi saat game membangun ulang minimap (naik kendaraan, habis pause).
-    RefreshMs    = 3000,  -- ganti handle berkala (jaga-jaga)
-    ReinitBigmap = true,  -- ulangi trik peta besar saat naik kendaraan / tutup pause. Kalau kedip, ubah ke false
+    -- JISUNG FIX minimap hitam: "minimap" adalah movie milik engine (bukan milik script). Melepasnya berulang
+    -- (SET_SCALEFORM_MOVIE_AS_NO_LONGER_NEEDED) membuat game membuang movie itu -> minimap hitam/blank.
+    -- Kode FiveM asli juga TIDAK pernah melepasnya. Jadi sekarang: tidak ada pelepasan, tidak ada refresh berkala.
+    -- Handle hanya diminta ulang kalau movie-nya benar-benar tidak termuat (HAS_SCALEFORM_MOVIE_LOADED = false).
+    ReleaseHandle = false, -- true = perilaku lama (lepas handle). Biarkan false.
+    RefreshMs    = 0,      -- 0 = matikan penggantian handle berkala (lama: 3000)
+    ReinitBigmap = false,  -- trik peta besar hanya sekali di awal (hud.lua sudah punya penyegaran sendiri)
 }
 
 local function lookup(name)
@@ -76,7 +83,7 @@ end
 -- WAJIB dilepas sebelum minta baru; kalau tidak, slot scaleform habis dan bar muncul lagi
 local function release()
     if stage == 2 then setBigmap(false) end
-    if validHandle(minimap) and _G.native then
+    if HIDE_BAR.ReleaseHandle and validHandle(minimap) and _G.native then
         pcall(function()
             relPtr = relPtr or native.alloc(4)
             native.poke(relPtr, "i32", minimap)
@@ -105,7 +112,7 @@ local function hideBarTick()
     if rebuilt() then
         release()
         needBigmap = HIDE_BAR.ReinitBigmap
-    elseif stage == 3 and t - gotAt >= HIDE_BAR.RefreshMs then
+    elseif stage == 3 and HIDE_BAR.RefreshMs > 0 and t - gotAt >= HIDE_BAR.RefreshMs then
         release()
     end
 
@@ -156,4 +163,4 @@ function onShutdown()
     release()
 end
 
-if notify then notify("~g~Hide Bar aktif (bar HP/Armor bawaan disembunyikan).") end
+if notify and HIDE_BAR.Enabled then notify("~g~Hide Bar aktif (bar HP/Armor bawaan disembunyikan).") end
