@@ -8849,12 +8849,6 @@ local function createPolisi()
                     local veh = s.veh
                     if s.st == "active" and exists(veh) then
                         if not s.stopped then
-                            -- blip panggilan mengikuti mobil tersangka
-                            if t >= (C.blipAt or 0) then
-                                C.blipAt = t + 1000
-                                local bx, by, bz = ncall("GET_ENTITY_COORDS", veh, true)
-                                if bx then showCallBlip(bx, by, bz, 1, "Tersangka: " .. def.title, false) end
-                            end
                             -- mobil diam sendiri (belum diperintah berhenti) -> suruh jalan lagi
                             if t >= (s.driveAt or 0) then
                                 s.driveAt = t + 3000
@@ -9802,6 +9796,33 @@ local function createPolisi()
         end
     end
 
+    ---------------- BLIP TKP: tetap ada di peta & minimap sampai kasus selesai ----------------
+    -- Dipasang ulang tiap detik (dibuat lagi kalau hilang), di semua tahap panggilan.
+    C.keepBlip = function(t)
+        local ph = C.phase
+        if not (C.call and C.loc) or ph == "idle" or ph == "wrap" then return end
+        if t < (C.keepAt or 0) and ph == C.keepPhase then return end
+        C.keepAt, C.keepPhase = t + 1000, ph
+        local x, y, z, name = C.loc.x, C.loc.y, C.loc.z, "TKP: " .. C.call.title
+        if ph == "scene" then   -- ikuti tersangka yang belum selesai ditangani
+            for _, s in ipairs(C.sus or {}) do
+                if s.st ~= "dead" and s.st ~= "fled" and s.st ~= "dispersed" and not s.processed then
+                    local e = (s.veh and s.st == "active" and not s.out and exists(s.veh)) and s.veh or s.ped
+                    if exists(e) then
+                        local ex, ey, ez = getCoords(e)
+                        if ex then
+                            x, y, z = ex, ey, ez
+                            if C.call.kind == "vehicle" then name = "Tersangka: " .. C.call.title end
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        showCallBlip(x, y, z, 1, name, ph == "enroute" or C.call.kind == "crash" and ph ~= "offer")
+        if ph == "offer" and Polisi[C.blipKey] then ncall("SET_BLIP_FLASHES", Polisi[C.blipKey], true) end
+    end
+
     ---------------- TICK PATROLI ----------------
     patrolTick = function(me)
         local px, py, pz = getCoords(me)
@@ -9809,6 +9830,7 @@ local function createPolisi()
         local t = now()
         drawHud()
         lingerTick(me, t)
+        C.keepBlip(t)
         if C.phase == "idle" then
             if C.nextAt == 0 then scheduleNext(CFG.firstCallMs); return end
             -- jangan ganggu pemain saat sedang di menu duty / ganti model
@@ -9845,11 +9867,6 @@ local function createPolisi()
                 local km = math.sqrt(kx * kx + ky * ky)
                 drawTextC("TKP: " .. C.loc.name .. "  " .. (km >= 1000 and string.format("%.1f km", km / 1000)
                     or (math.floor(km) .. " m")) .. "  (ikuti rute GPS)", 0.5, 0.045, 0.30, 255, 220, 80, 230)
-                -- blip + rute GPS dipasang ulang berkala (bisa terhapus oleh script lain / pause menu)
-                if t >= (C.routeAt or 0) then
-                    C.routeAt = t + 3000
-                    showCallBlip(C.loc.x, C.loc.y, C.loc.z, 1, "TKP: " .. C.call.title, true)
-                end
             end
             do   -- jangan minta collision/peta di titik yang masih 1-2 km jauhnya (memaksa streaming berat tiap frame)
                 local cdx, cdy = C.loc.x - px, C.loc.y - py
@@ -9905,33 +9922,7 @@ local function createPolisi()
                 finishCall("~y~[Patroli] Panggilan dibatalkan (gagal memuat).", false)
             end
         elseif C.phase == "scene" then
-            -- kecelakaan: titik + rute GPS dipasang ulang terus sampai penanganan selesai
-            if C.call and C.call.kind == "crash" and t >= (C.routeAt or 0) then
-                C.routeAt = t + 3000
-                showCallBlip(C.loc.x, C.loc.y, C.loc.z, 1, "TKP: " .. C.call.title, true)
-            end
             ncall("REQUEST_COLLISION_AT_COORD", C.loc.x, C.loc.y, C.loc.z)
-            -- blip TKP tetap di peta sampai kasus selesai (finishCall) dan mengikuti tersangka
-            -- (mobil kalau masih di kendaraan, kalau tidak orangnya) yang belum selesai ditangani.
-            if C.call and t >= (C.blipFollowAt or 0) then
-                C.blipFollowAt = t + 500
-                local b = Polisi[C.blipKey]
-                if b then
-                    for _, s in ipairs(C.sus) do
-                        if s.st ~= "dead" and s.st ~= "fled" and s.st ~= "dispersed" and not s.processed then
-                            local e = (s.veh and s.st == "active" and not s.out and exists(s.veh)) and s.veh or s.ped
-                            if exists(e) then
-                                local vx, vy, vz = getCoords(e)
-                                if vx then
-                                    ncall("SET_BLIP_COORDS", b, vx, vy, vz)
-                                    ncall("SET_BLIP_ALPHA", b, 255)
-                                end
-                                break
-                            end
-                        end
-                    end
-                end
-            end
             sceneTick(me, px, py, pz, t)
             backupTick(me)
         elseif C.phase == "wrap" then
@@ -13732,6 +13723,12 @@ local function createPolisi()
         local function swTick(me, px, py, pz, t)
             swLinger(me, t)
             local ph = SW.phase
+            -- blip operasi dijaga tetap ada di peta & minimap sampai operasi selesai
+            if SW.loc and SW.def and (ph == "offer" or ph == "enroute" or ph == "loading" or ph == "scene")
+                and t >= (SW.keepAt or 0) then
+                SW.keepAt = t + 1000
+                setBlip("opBlipSwat", SW.loc.x, SW.loc.y, SW.loc.z, 1, "TKP SWAT: " .. SW.def.title, ph == "enroute")
+            end
             -- cegah dispatch patroli biasa menyelip saat operasi berlangsung
             if ph ~= "idle" and C.phase == "idle" and (C.nextAt or 0) ~= 0 and C.nextAt < t + 30000 then
                 C.nextAt = t + 30000
