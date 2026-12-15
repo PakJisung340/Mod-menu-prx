@@ -8465,9 +8465,9 @@ local function createPolisi()
             for _, b in ipairs(C.BIKES) do bike[b] = true end
             need.bikes = { bike[need.veh] or false, bike[need.veh2] or false }
             need.victims = { pickModel(MODELS_CIV) }
-            if math.random() < 0.35 then need.victims[2] = pickModel(MODELS_CIV) end
+            if math.random() < 0.45 then need.victims[2] = pickModel(MODELS_CIV) end   -- minimal 1 korban (meninggal / luka) selalu ada, terkapar di tanah
             for _, n in ipairs(need.victims) do wantModel(n) end
-            ncall("REQUEST_ANIM_DICT", "random@dealgonewrong")
+            ncall("REQUEST_ANIM_DICT", "combat@damage@writheidle_a")
         elseif def.kind == "noise" then
             need.peds = { pickModel(MODELS_CIV), pickModel(MODELS_CIV), pickModel(MODELS_CIV) }
         end
@@ -8498,12 +8498,12 @@ local function createPolisi()
         local S = C.crash
         if not (S and C.loc) then return end
         if S.done then
-            if t >= (S.poseAt or 0) then   -- korban luka tetap duduk kesakitan
+            if t >= (S.poseAt or 0) then   -- korban luka tetap terkapar di tanah
                 S.poseAt = t + 1000
                 for _, v in ipairs(C.victims or {}) do
                     if not v.dead and not v.gone and exists(v.ped)
-                        and not truthy(ncall("IS_ENTITY_PLAYING_ANIM", v.ped, "random@dealgonewrong", "idle_a", 3)) then
-                        ncall("TASK_PLAY_ANIM", v.ped, "random@dealgonewrong", "idle_a", 8.0, -8.0, -1, 1, 0.0, false, false, false)
+                        and not truthy(ncall("IS_ENTITY_PLAYING_ANIM", v.ped, "combat@damage@writheidle_a", "writhe_idle_a", 3)) then
+                        ncall("TASK_PLAY_ANIM", v.ped, "combat@damage@writheidle_a", "writhe_idle_a", 8.0, -8.0, -1, 1, 0.0, false, false, false)
                     end
                 end
             end
@@ -8513,7 +8513,7 @@ local function createPolisi()
         S.nearAt = S.nearAt or t
         local first = S.items[1]
         local ready = first and truthy(ncall("HAS_COLLISION_LOADED_AROUND_ENTITY", first.e))
-            and truthy(ncall("HAS_ANIM_DICT_LOADED", "random@dealgonewrong"))
+            and truthy(ncall("HAS_ANIM_DICT_LOADED", "combat@damage@writheidle_a"))
         if not ready and t - S.nearAt < 3000 then return end
         C.groundBuf = C.groundBuf or native.alloc(4)
         for _, it in ipairs(S.items) do
@@ -9645,6 +9645,7 @@ local function createPolisi()
         function K.init()
             if K.sus == C.sus then return end
             K.sus, K.step, K.wait, K.unit, K.info, K.open = C.sus, 1, nil, nil, "", false
+            K.autoShown = false
             K.leave, K.poseEnd = nil, nil
             K.victims = C.victims or {}
             K.injured = #K.victims > 0   -- ada korban (luka / meninggal) = ambulans wajib
@@ -9845,6 +9846,11 @@ local function createPolisi()
                     for _, v in ipairs(K.cars or {}) do
                         if exists(v) and distToPoint(v, px, py, pz) <= 10.0 then near = true end
                     end
+                    if near and not K.autoShown and not Polisi.im.busy then
+                        K.autoShown = true   -- menu laka terbuka otomatis sekali saat tiba (tanpa D-pad kanan)
+                        K.open = true
+                        return
+                    end
                     if near then
                         Polisi.im.add("laka", 11, "MENU LAKA LANTAS", function() K.open = true end, true)
                         Polisi.im.hint("~g~[>]~s~ MENU LAKA LANTAS")
@@ -9976,7 +9982,9 @@ local function createPolisi()
                 drawTextC("TKP: " .. C.loc.name .. "  " .. (km >= 1000 and string.format("%.1f km", km / 1000)
                     or (math.floor(km) .. " m")) .. "  (lihat blip merah di peta)", 0.5, 0.045, 0.30, 255, 220, 80, 230)
             end
-            Polisi.im.hint("~INPUT_FRONTEND_RIGHT~ Panggilan (" .. left .. "d): " .. C.call.title .. " - " .. C.loc.name)
+            if not C.autoAccept then
+                Polisi.im.hint("~INPUT_FRONTEND_RIGHT~ Panggilan (" .. left .. "d): " .. C.call.title .. " - " .. C.loc.name)
+            end
             local function decline()
                 hideCallBlip()
                 notify("~y~[Patroli] Panggilan ditolak.")
@@ -13343,6 +13351,8 @@ local function createPolisi()
         end
 
         local function routeTick(px, py, pz, pveh)
+            hideBlip("opBlipHwy")   -- titik patroli raya DIHAPUS dari peta
+            do return end
             if not HW.route then
                 local list = H.LOC_ROAD
                 if not list or #list == 0 then return end
@@ -14022,7 +14032,7 @@ local function createPolisi()
             if dv == "polantas" then
                 if not OP.hwyLive then
                     OP.hwyLive = true
-                    notify("~b~[Polantas] Patroli raya aktif: radar otomatis, lewati titik patroli (blip biru), tilang pelanggar.")
+                    notify("~b~[Polantas] Patroli raya aktif: radar otomatis, tilang pelanggar.")
                 end
                 safe("radar", hwTick, me, px, py, pz, t)
             elseif OP.hwyLive then
@@ -14471,13 +14481,15 @@ local function createPolisi()
 
             if not IM.open then
                 local first = list[1]
-                if IM.tip then
+                local single = (#ctx == 1)
+                if IM.tip and single then
                     drawHelpText(IM.tip)
                 elseif #ctx > 0 then
-                    drawHelpText("~INPUT_FRONTEND_RIGHT~ " .. (first.direct and "" or "Menu: ") .. first.label)
+                    drawHelpText("~INPUT_FRONTEND_RIGHT~ " .. ((first.direct and single) and "" or "Menu: ") .. first.label
+                        .. (single and "" or ("  (+" .. (#ctx - 1) .. ")")))
                 end
                 if pressed(175) then
-                    if first.direct and #ctx > 0 then
+                    if first.direct and single then
                         first.fn()          -- aksi langsung (mis. TILANG): satu kali tekan, tanpa menu
                     else
                         IM.open, IM.cur, IM.curId = true, 1, first.id
