@@ -8424,6 +8424,13 @@ local function createPolisi()
             if r < 0.30 then need.veh2 = pickModel(C.BIKES)                                -- mobil vs motor
             elseif r < 0.50 then need.veh, need.veh2 = pickModel(C.BIKES), pickModel(C.BIKES)  -- motor vs motor
             else need.veh2 = pickModel(MODELS_CAR) end                                     -- mobil vs mobil
+            local bike = {}
+            for _, b in ipairs(C.BIKES) do bike[b] = true end
+            need.bikes = { bike[need.veh] or false, bike[need.veh2] or false }
+            need.victims = { pickModel(MODELS_CIV) }
+            if math.random() < 0.35 then need.victims[2] = pickModel(MODELS_CIV) end
+            for _, n in ipairs(need.victims) do wantModel(n) end
+            ncall("REQUEST_ANIM_DICT", "random@dealgonewrong")
         elseif def.kind == "noise" then
             need.peds = { pickModel(MODELS_CIV), pickModel(MODELS_CIV), pickModel(MODELS_CIV) }
         end
@@ -8443,6 +8450,56 @@ local function createPolisi()
             if not truthy(ncall("HAS_MODEL_LOADED", h)) then return false end
         end
         return truthy(ncall("HAS_ANIM_DICT_LOADED", CFG.dict))
+    end
+
+    function C.helmet(p)
+        ncall("SET_PED_HELMET", p, true)
+        ncall("GIVE_PED_HELMET", p, true, 4096, -1)
+    end
+    -- Tempelkan TKP ke permukaan jalan setelah pemain dekat (tanah pasti termuat), supaya tidak tenggelam.
+    function C.settle(px, py, t)
+        local S = C.crash
+        if not (S and C.loc) then return end
+        if S.done then
+            if t >= (S.poseAt or 0) then   -- korban luka tetap duduk kesakitan
+                S.poseAt = t + 1000
+                for _, v in ipairs(C.victims or {}) do
+                    if not v.dead and not v.gone and exists(v.ped)
+                        and not truthy(ncall("IS_ENTITY_PLAYING_ANIM", v.ped, "random@dealgonewrong", "idle_a", 3)) then
+                        ncall("TASK_PLAY_ANIM", v.ped, "random@dealgonewrong", "idle_a", 8.0, -8.0, -1, 1, 0.0, false, false, false)
+                    end
+                end
+            end
+            return
+        end
+        if (C.loc.x - px) ^ 2 + (C.loc.y - py) ^ 2 > 60.0 ^ 2 then return end
+        S.nearAt = S.nearAt or t
+        local first = S.items[1]
+        local ready = first and truthy(ncall("HAS_COLLISION_LOADED_AROUND_ENTITY", first.e))
+            and truthy(ncall("HAS_ANIM_DICT_LOADED", "random@dealgonewrong"))
+        if not ready and t - S.nearAt < 3000 then return end
+        C.groundBuf = C.groundBuf or native.alloc(4)
+        for _, it in ipairs(S.items) do
+            if exists(it.e) then
+                local z = S.z
+                if truthy(ncall("GET_GROUND_Z_FOR_3D_COORD", it[1], it[2], S.z + 3.0, C.groundBuf, false, false)) then
+                    local gz = native.peek(C.groundBuf, "f32", 0)
+                    if math.abs(gz - S.z) < 5.0 then z = gz end
+                end
+                ncall("SET_ENTITY_COORDS", it.e, it[1], it[2], z, false, false, false, false)
+                ncall("FREEZE_ENTITY_POSITION", it.e, false)
+                if not it.ped then
+                    ncall("SET_VEHICLE_ON_GROUND_PROPERLY", it.e)
+                elseif it.victim and it.victim.dead then
+                    ncall("SET_ENTITY_HEALTH", it.e, 0, 0)
+                elseif it.victim then
+                    ncall("SET_ENTITY_INVINCIBLE", it.e, true)
+                else
+                    ncall("TASK_STAND_STILL", it.e, -1)
+                end
+            end
+        end
+        S.done = true
     end
 
     local function spawnScene(me)
@@ -8568,15 +8625,16 @@ local function createPolisi()
             ncall("TASK_STAND_STILL", thief, -1)
         elseif def.kind == "crash" then
             local vh1, vh2 = hashOf(need.veh), hashOf(need.veh2 or need.veh)
+            C.victims, C.crash = {}, nil
             local layout = math.random(3)   -- 1 = tabrak belakang, 2 = tabrakan menyamping, 3 = bersenggolan
             local cars = {}
             for i = 1, 2 do
                 local vh = (i == 1) and vh1 or vh2
                 local lat, fwd, dh
                 if layout == 1 then
-                    lat, fwd, dh = (i == 1) and 0.4 or -0.3, (i == 1) and 2.6 or -2.6, (i == 1) and 8.0 or -6.0
+                    lat, fwd, dh = (i == 1) and 0.3 or -0.3, (i == 1) and 2.6 or -2.6, (i == 1) and 8.0 or -6.0
                 elseif layout == 2 then
-                    lat, fwd, dh = (i == 1) and -1.4 or 2.4, (i == 1) and 0.0 or 1.5, (i == 1) and 12.0 or 88.0
+                    lat, fwd, dh = (i == 1) and -1.7 or 1.7, (i == 1) and -0.7 or 0.8, (i == 1) and 12.0 or 88.0
                 else
                     lat, fwd, dh = (i - 1.5) * 3.6, (i - 1.5) * 1.6, (i == 1) and 25.0 or -40.0
                 end
@@ -8593,7 +8651,8 @@ local function createPolisi()
                     ncall("SET_VEHICLE_INDICATOR_LIGHTS", v, 0, true)
                     ncall("SET_VEHICLE_INDICATOR_LIGHTS", v, 1, true)
                     ncall("SET_VEHICLE_DOOR_OPEN", v, 0, false, false)
-                    cars[#cars + 1] = { cx, cy }
+                    ncall("FREEZE_ENTITY_POSITION", v, true)   -- ditahan sampai tanah termuat (C.settle)
+                    cars[#cars + 1] = { cx, cy, e = v, bike = need.bikes[i] }
                 end
             end
             if #cars == 0 then return false end
@@ -8609,8 +8668,29 @@ local function createPolisi()
                     ncall("TASK_STAND_STILL", p, -1)
                     ncall("SET_PED_KEEP_TASK", p, true)
                     addSuspect(p, { noise = true })
+                    ncall("FREEZE_ENTITY_POSITION", p, true)
+                    if c.bike then C.helmet(p) end
+                    cars[#cars + 1] = { ox, oy, e = p, ped = true }
                 end
             end
+            -- korban (bukan tersangka): meninggal atau duduk kesakitan, diurus ambulans
+            local nveh = #Polisi.laka.cars
+            local first = math.random() < 0.5
+            for i, m in ipairs(need.victims) do
+                local c = cars[math.min(nveh, 3 - i)] or cars[1]
+                local ox, oy = offsetXY(c[1], c[2], h, 1.6, -0.8)
+                local p = makePed(m, ox, oy, z, h - 90.0, nil)
+                if p then
+                    local dead = first
+                    if i == 2 then dead = not first end
+                    ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", p, true)
+                    ncall("FREEZE_ENTITY_POSITION", p, true)
+                    if c.bike then C.helmet(p) end
+                    C.victims[#C.victims + 1] = { ped = p, dead = dead }
+                    cars[#cars + 1] = { ox, oy, e = p, ped = true, victim = C.victims[#C.victims] }
+                end
+            end
+            C.crash = { items = cars, z = z }
         elseif def.kind == "noise" then
             local scen = { "WORLD_HUMAN_PARTYING", "WORLD_HUMAN_DRINKING", "WORLD_HUMAN_PARTYING" }
             for i, m in ipairs(need.peds) do
@@ -9537,7 +9617,8 @@ local function createPolisi()
             if K.sus == C.sus then return end
             K.sus, K.step, K.wait, K.unit, K.info, K.open = C.sus, 1, nil, nil, "", false
             K.leave, K.poseEnd = nil, nil
-            K.injured = math.random() < 0.45
+            K.victims = C.victims or {}
+            K.injured = #K.victims > 0   -- ada korban (luka / meninggal) = ambulans wajib
             K.drunk = (math.random() < 0.20) and C.sus[1] or nil
         end
         function K.next(info)
@@ -9553,7 +9634,8 @@ local function createPolisi()
         -- petugas turun dari unit, bekerja di korban / kendaraan, naik lagi, lalu pergi
         function K.crew(U)
             local amb = U.label == "ambulans"
-            local goal = amb and C.sus[1] and C.sus[1].ped or (K.cars and K.cars[1])
+            local goal
+            if amb then goal = K.victims[1] and K.victims[1].ped else goal = K.cars and K.cars[1] end
             ncall("TASK_LEAVE_VEHICLE", U.drv, U.veh, 0)
             K.delay(2000, "Petugas turun", function()
                 local x, y, z
@@ -9635,11 +9717,16 @@ local function createPolisi()
                 K.delay(3000, "Memasang cone", function() K.next("TKP diamankan dengan cone.") end)
             elseif n == 2 then
                 K.delay(3000, "Memeriksa korban", function()
-                    K.next(K.injured and "Ada korban luka ringan." or "Tidak ada korban luka.")
+                    local d, l = 0, 0
+                    for _, v in ipairs(K.victims) do if v.dead then d = d + 1 else l = l + 1 end end
+                    K.next("Korban: " .. d .. " meninggal, " .. l .. " luka.")
                 end)
             elseif n == 3 then
                 if not K.injured then K.next("Ambulans tidak diperlukan.") return end
-                K.call("ambulance", "s_m_m_paramedic_01", "ambulans", function() K.next("Korban diobati petugas medis.") end)
+                K.call("ambulance", "s_m_m_paramedic_01", "ambulans", function()
+                    for _, v in ipairs(K.victims) do v.gone = true; hideEntity(v.ped) end
+                    K.next("Korban dibawa ambulans.")
+                end)
             elseif n == 4 then
                 K.delay(3000, "Memeriksa surat", function()
                     K.next(math.random() < 0.8 and "SIM & STNK lengkap." or "Satu pengemudi tanpa SIM.")
@@ -9888,9 +9975,7 @@ local function createPolisi()
                 if not C.loc.fixed and dd <= 450.0 and t >= (C.fixAt or 0) then
                     C.fixAt = t + 1000
                     C.fixTry = (C.fixTry or 0) + 1
-                    if not C.fixLoc(me, px, py, pz) and C.fixTry >= 6 then
-                        C.loc.fixed = true   -- menyerah merapikan: pakai titik apa adanya (spawnScene coba tempel ke jalan lagi)
-                    end
+                    C.fixLoc(me, px, py, pz)   -- gagal = dicoba lagi; TKP hanya dibuat di titik jalan
                 end
             else
                 dd = distToPoint(me, C.loc.x, C.loc.y, C.loc.z)
@@ -9923,6 +10008,7 @@ local function createPolisi()
             end
         elseif C.phase == "scene" then
             ncall("REQUEST_COLLISION_AT_COORD", C.loc.x, C.loc.y, C.loc.z)
+            if C.call and C.call.kind == "crash" then C.settle(px, py, t) end
             sceneTick(me, px, py, pz, t)
             backupTick(me)
         elseif C.phase == "wrap" then
