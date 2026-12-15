@@ -11262,6 +11262,22 @@ local function createPolisi()
             return driverOf(v) ~= nil
         end
 
+        -- JISUNG: alasan kendaraan tidak bisa ditilang (ditampilkan saat tombol D-pad Kanan ditekan)
+        function T.whyNot(v)
+            if type(v) ~= "number" or v == 0 or not exists(v) then return nil end
+            if not truthy(ncall("IS_ENTITY_A_VEHICLE", v)) then return nil end
+            if not isTrafficClass(ncall("GET_VEHICLE_CLASS", v)) then return "jenis kendaraan tidak bisa ditilang" end
+            local E = Polisi.ext
+            if E and E.veh == v then return "ini kendaraan dinasmu" end
+            if T.job and T.job.truck == v then return "ini truk derek" end
+            for _, s_ in ipairs(C.sus or {}) do if s_.veh == v then return "kendaraan target panggilan (pakai borgol/radio)" end end
+            for _, e in ipairs(C.ents or {}) do if e == v then return "kendaraan milik panggilan aktif" end end
+            local tk = T.tickets[v]
+            if tk and tk.towed then return "sudah diderek" end
+            if not tk and driverOf(v) == nil then return "tidak ada pengemudi (hanya kendaraan berpengemudi)" end
+            return nil
+        end
+
         ---------------- TAHAN KENDARAAN ----------------
         local function holdApply(rec)
             ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", rec.drv, true)
@@ -11667,6 +11683,11 @@ local function createPolisi()
                     v = ncall("GET_CLOSEST_VEHICLE", px, py, pz, CFG.nearDist, 0, 70)
                 end
                 if T.okVeh(v) then T.cand = v end
+                T.nearAny = (not T.cand) and v or nil        -- kendaraan terdekat yang TIDAK lolos (untuk petunjuk alasan)
+            end
+            if not T.cand and T.nearAny and truthy(ncall("IS_DISABLED_CONTROL_JUST_PRESSED", 0, 175)) then
+                local why = T.whyNot(T.nearAny)
+                if why then notify("~y~[Tilang] Tidak bisa: " .. why .. ".") end
             end
             local cv = T.cand
             if cv and T.okVeh(cv) then
@@ -14468,8 +14489,8 @@ local function createPolisi()
                 return "STASIUN POLISI MISSION ROW", "Polisi", {
                     { label = "Loker Polisi", kind = "nav", page = "locker",
                       desc = "Pilih divisi dan seragam karaktermu." },
-                    { label = "Garasi Polisi", kind = "nav", page = "garage", off = not on,
-                      desc = on and "Ambil kendaraan dinas dan partner patroli." or "Mulai dinas dulu untuk memakai garasi." },
+                    -- JISUNG: pilihan "Garasi Polisi" dihapus dari menu stasiun (di dalam). Garasi hanya di marker
+                    -- biru di luar gedung (blip "Garasi Dinas Polisi"), lihat X.garageTick.
                     { label = on and "Selesai Dinas" or "Mulai Dinas", kind = "duty",
                       desc = on and "Akhiri tugas dan kembali ke karakter aslimu."
                                  or "Mulai tugas dengan divisi yang dipilih di loker." },
