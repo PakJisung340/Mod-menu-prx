@@ -101,7 +101,7 @@ local CONFIG = {
     StaminaRecover  = 0.30,   -- setelah habis, sprint baru boleh lagi saat bar >= 30%
 
     -- true = minimap SELALU tampil (jalan kaki maupun di kendaraan, termasuk sepeda). Bar HP/armor bawaan
-    -- GTA disembunyikan oleh hide_bar.lua. false = perilaku lama (radar hanya di kendaraan, mati saat jalan kaki).
+    -- GTA dibiarkan tampil (hide_bar.lua sudah dihapus). false = perilaku lama (radar hanya di kendaraan, mati saat jalan kaki).
     RadarAlways = true,
 
     -- Minimap kosong saat pertama naik kendaraan: radar sengaja dimatikan saat jalan kaki, jadi minimap
@@ -113,7 +113,9 @@ local CONFIG = {
     -- mengulang di waktu (ms sejak layar siap) yang tercantum di bawah. {} atau nil = matikan.
     -- Saat penyegaran peta besar tampil sekilas (+-0,3 detik) -- itu normal.
     -- Kalau masih blank: tambah waktu, mis. { 2500, 7000, 12000 }.
-    RadarKickAtMs = { 2000, 6000 },
+    -- JISUNG FIX: dimatikan ({}) karena penyegaran ini memunculkan peta besar sekilas, terlihat seperti
+    -- minimap tiba-tiba zoom sendiri. Kalau minimap blank lagi saat baru masuk game, ubah ke { 2000, 6000 }.
+    RadarKickAtMs = {},
 
     -- "key"    = titik hijau selama tombol TalkKey ditahan (untuk single player: native tidak bisa
     --            membaca mic, dan NETWORK_IS_PLAYER_TALKING malah membaca suara karakter/NPC)
@@ -730,7 +732,7 @@ end
 -- ============================================================
 --  RADAR / MINIMAP
 -- ============================================================
--- Bar HP/armor bawaan GTA disembunyikan oleh hide_bar.lua (script terpisah), bukan di sini.
+-- Bar HP/armor bawaan GTA dibiarkan tampil (tidak disembunyikan).
 
 local radarVisible = false  -- status radar yang KITA terapkan di frame terakhir
 
@@ -813,7 +815,7 @@ local function updateRadar(inVeh, veh, warm)
     if kickHide then show = false end     -- tahap 1 penyegaran minimap
     N.DISPLAY_RADAR(show)                 -- tiap frame, tanpa cache
     radarVisible = show
-    _G.HudRadarShown = show               -- dibaca hide_bar.lua: radar tampil lagi = minimap dibangun ulang game
+    _G.HudRadarShown = show               
 end
 
 -- dipertahankan supaya script lain yang memanggil HudResync() tidak error (tidak ada handle lagi di sini)
