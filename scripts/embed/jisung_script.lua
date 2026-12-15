@@ -11209,8 +11209,8 @@ local function createPolisi()
         -- Alur (sama seperti polisi_job): dekat kendaraan -> D-pad KANAN = [>] TILANG -> kendaraan dihentikan ->
         --   Periksa Surat (SIM/STNK acak) | Buat Tilang (pilih pasal -> slip BIRU / MERAH) | Lepas (teguran).
         --   Slip MERAH = kendaraan disita, pengemudi turun; dekati mobil + D-pad KANAN = PANGGIL DEREK.
-        -- Syarat muncul: jalan kaki, kendaraan lalu lintas biasa berpengemudi <= nearDist (kecepatan TIDAK dibatasi).
-        CFG.nearDist, CFG.inspectDist, CFG.speedLimit = 6.0, 15.0, 60.0
+        -- Syarat muncul: jalan kaki, kendaraan lalu lintas biasa berpengemudi <= nearDist = 2.5 m, harus nempel di samping kendaraan (kecepatan TIDAK dibatasi).
+        CFG.nearDist, CFG.inspectDist, CFG.speedLimit = 2.5, 15.0, 60.0
         CFG.chanceNoSim, CFG.chanceSimLeft, CFG.chanceNoStnk = 0.10, 0.20, 0.30
         CFG.holdMax, CFG.maxHolds, CFG.maxSeized = 120000, 6, 5
         CFG.stopForceMs, CFG.stopDecel = 8000, 3.0
