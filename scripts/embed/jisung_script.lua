@@ -8127,6 +8127,7 @@ local function createPolisi()
         ncall("SET_BLIP_COORDS", b, x, y, z)
         ncall("SET_BLIP_COLOUR", b, colour)
         ncall("SET_BLIP_ALPHA", b, 255)
+        ncall("SET_BLIP_FLASHES", b, false)
         ncall("BEGIN_TEXT_COMMAND_SET_BLIP_NAME", "STRING")
         ncall("ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME", name)
         ncall("END_TEXT_COMMAND_SET_BLIP_NAME", b)
@@ -8343,7 +8344,10 @@ local function createPolisi()
         -- titik acak di sekitar area (+-200 m) supaya tiap dispatch beda. Kalau data jalan belum termuat
         -- (lokasi jauh), titik kasar dipakai dulu dan dirapikan ke jalan saat pemain mendekat (C.fixLoc).
         local x, y, z, h = p[1] + math.random(-200, 200), p[2] + math.random(-200, 200), p[3], 0.0
-        local nx, ny, nz, nh = PolisiTengahJalan(ncall, x, y, z)
+        local nx, ny, nz, nh
+        if (x - px) ^ 2 + (y - py) ^ 2 <= 400.0 ^ 2 then   -- query node jalan hanya di sekitar pemain (data sudah termuat)
+            nx, ny, nz, nh = PolisiTengahJalan(ncall, x, y, z)
+        end
         local fixed = false
         if nx then x, y, z, h, fixed = nx, ny, nz, nh, true end
         return { x = x, y = y, z = z, h = h, name = p[4], fixed = fixed }
@@ -8376,6 +8380,9 @@ local function createPolisi()
         else loc = pickLocation((def.locsBy and dv and def.locsBy[dv]) or def.locs, px, py, pz) end
         C.call, C.loc = def, loc
         C.fixTry, C.fixAt = 0, 0
+        showCallBlip(loc.x, loc.y, loc.z, 1, "TKP: " .. def.title, false)   -- lokasi langsung terlihat di peta
+        local ob = Polisi[C.blipKey]
+        if ob then ncall("SET_BLIP_FLASHES", ob, true) end
         C.phase = "offer"
         C.offerAt = now() + CFG.offerMs
         if Polisi.pot and Polisi.pot.onOffer then pcall(Polisi.pot.onOffer, def) end
@@ -9808,8 +9815,15 @@ local function createPolisi()
             if t >= C.nextAt and not (Polisi.ext and Polisi.ext.busy and Polisi.ext.busy()) then offerCall(px, py, pz) end
         elseif C.phase == "offer" then
             local left = math.max(0, math.floor((C.offerAt - t) / 1000))
+            do
+                local kx, ky = C.loc.x - px, C.loc.y - py
+                local km = math.sqrt(kx * kx + ky * ky)
+                drawTextC("TKP: " .. C.loc.name .. "  " .. (km >= 1000 and string.format("%.1f km", km / 1000)
+                    or (math.floor(km) .. " m")) .. "  (lihat blip merah di peta)", 0.5, 0.045, 0.30, 255, 220, 80, 230)
+            end
             Polisi.im.hint("~INPUT_FRONTEND_RIGHT~ Panggilan (" .. left .. "d): " .. C.call.title .. " - " .. C.loc.name)
             local function decline()
+                hideCallBlip()
                 notify("~y~[Patroli] Panggilan ditolak.")
                 say("decline")
                 C.phase, C.call, C.loc = "idle", nil, nil
@@ -9826,7 +9840,23 @@ local function createPolisi()
             Polisi.im.add("tolak", 2, "Tolak panggilan", decline)
             if t >= C.offerAt then decline() end
         elseif C.phase == "enroute" then
-            ncall("REQUEST_COLLISION_AT_COORD", C.loc.x, C.loc.y, C.loc.z)
+            do
+                local kx, ky = C.loc.x - px, C.loc.y - py
+                local km = math.sqrt(kx * kx + ky * ky)
+                drawTextC("TKP: " .. C.loc.name .. "  " .. (km >= 1000 and string.format("%.1f km", km / 1000)
+                    or (math.floor(km) .. " m")) .. "  (ikuti rute GPS)", 0.5, 0.045, 0.30, 255, 220, 80, 230)
+                -- blip + rute GPS dipasang ulang berkala (bisa terhapus oleh script lain / pause menu)
+                if t >= (C.routeAt or 0) then
+                    C.routeAt = t + 3000
+                    showCallBlip(C.loc.x, C.loc.y, C.loc.z, 1, "TKP: " .. C.call.title, true)
+                end
+            end
+            do   -- jangan minta collision/peta di titik yang masih 1-2 km jauhnya (memaksa streaming berat tiap frame)
+                local cdx, cdy = C.loc.x - px, C.loc.y - py
+                if cdx * cdx + cdy * cdy <= 350.0 * 350.0 then
+                    ncall("REQUEST_COLLISION_AT_COORD", C.loc.x, C.loc.y, C.loc.z)
+                end
+            end
             Polisi.im.add("batal", 60, "Batalkan panggilan", function()
                 notify("~y~[Patroli] Panggilan dibatalkan.")
                 hideCallBlip()
