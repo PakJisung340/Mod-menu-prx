@@ -353,9 +353,14 @@ local function createFuel()
         npcRescanEveryMs    = 15000, -- atau tiap sekian ms
         npcSwitchMargin     = 0.4,   -- petugas aktif baru harus lebih dekat sekian m baru dipilih (anti-flicker)
         -- SELANG POMPA -> NOZZLE (muncul selama petugas mengisi)
-        hoseMode            = "rope",-- "rope" = rope asli GTA (ADD_ROPE, fisika), "line" = digambar DRAW_LINE
+        hoseMode            = "prop",-- "prop" = rantai prop hoseModel (ujung 1 di pompa, ujung 2 di nozzle),
+                                     -- "rope" = rope asli GTA (ADD_ROPE), "line" = digambar DRAW_LINE
                                      -- (tanpa entity/rope, paling aman), "off" = tanpa selang.
-                                     -- Kalau crash setelah petugas ambil nozzle -> ganti ke "line".
+                                     -- Kalau prop gagal dibuat / model tak ketemu -> otomatis jatuh ke "line".
+        hoseModel           = "prop_cs_fuel_hose", -- model selang (mode "prop")
+        hoseMaxSegments     = 8,     -- maks potong prop selang (objek dibuat sekali, tidak pernah di-delete)
+        hoseModelAxis       = "auto",-- sumbu panjang model: "auto" (diukur GET_MODEL_DIMENSIONS), atau "x"/"y"/"z"
+        hoseModelLength     = 1.0,   -- panjang 1 potong (m) kalau pengukuran otomatis gagal
         hoseRopeType        = 1,     -- tipe rope GTA (coba 1..4 kalau tampilannya kurang pas)
         hosePumpZ           = 1.1,   -- tinggi titik selang di prop pompa (m dari dasar pompa)
         hoseExtraLength     = 2.0,   -- kelonggaran panjang selang di atas jarak pompa -> mobil (m)
@@ -1268,7 +1273,7 @@ local function createFuel()
     --  mode "line": selang digambar tiap frame dengan DRAW_LINE (kurva melorot) -- tanpa entity/rope.
     --  Rope dibuat saat petugas mulai jalan bawa nozzle, dihapus (DELETE_ROPE) di removeNozzle().
     ----------------------------------------------------------------------
-    local hoseModeNow     = Config.hoseMode
+    local hoseModeNow     = Config.hoseMode -- "prop" | "rope" | "line" | "off"
     local hoseRope        = nil
     local hoseLineOn      = false
     local hoseAnchor      = nil -- { x, y, z, groundZ }
@@ -1285,8 +1290,153 @@ local function createFuel()
         end
         return ropePtr or nil
     end
-    -- Tahap "loading": siapkan texture rope (non-blocking). true = boleh lanjut.
+    ----------------------------------------------------------------------
+    -- MODE "prop": rantai potongan prop selang mengikuti kurva pompa -> nozzle.
+    -- Prop kaku tidak bisa melar, jadi jumlah potong = ceil(panjang kurva / panjang model).
+    -- Objek dibuat lazy & TIDAK pernah di-DELETE_ENTITY: saat idle cuma disembunyikan.
+    ----------------------------------------------------------------------
+    local hoseSegs     = {}
+    local hosePropOn   = false
+    local hoseVisCount = 0
+    local hoseModelHash = nil
+    local hoseDim      = nil -- { axis, len, center }
+    local function hoseMeasure()
+        if hoseDim then return hoseDim end
+        hoseDim = { axis = (Config.hoseModelAxis == "auto") and "y" or Config.hoseModelAxis,
+                    len = Config.hoseModelLength, center = 0.0 }
+        if not (native and native.alloc and native.peek and hoseModelHash) then return hoseDim end
+        local okA, a = pcall(native.alloc, 32)
+        local okB, b = pcall(native.alloc, 32)
+        if okA and okB and a and b then
+            local ok = pcall(ncall, "GET_MODEL_DIMENSIONS", hoseModelHash, a, b)
+            if ok then
+                -- layout Vector3 bisa rapat (stride 4) atau SHV-style berlapis (stride 8): coba keduanya
+                for _, stride in ipairs({ 8, 4 }) do
+                    local function rd(p, i)
+                        local o, v = pcall(native.peek, p, "f32", i * stride)
+                        return o and v or nil
+                    end
+                    local mn = { rd(a, 0), rd(a, 1), rd(a, 2) }
+                    local mx = { rd(b, 0), rd(b, 1), rd(b, 2) }
+                    local sane = mn[1] and mn[2] and mn[3] and mx[1] and mx[2] and mx[3]
+                    if sane then
+                        local ext = { mx[1] - mn[1], mx[2] - mn[2], mx[3] - mn[3] }
+                        local best, bi = -1.0, 0
+                        for i = 1, 3 do
+                            if ext[i] < 0.0 or ext[i] > 8.0 then sane = false end
+                            if ext[i] > best then best, bi = ext[i], i end
+                        end
+                        if sane and best >= 0.1 then
+                            local names = { "x", "y", "z" }
+                            if Config.hoseModelAxis == "auto" then hoseDim.axis = names[bi] end
+                            local ai = (hoseDim.axis == "x" and 1) or (hoseDim.axis == "z" and 3) or 2
+                            hoseDim.len    = ext[ai]
+                            hoseDim.center = (mn[ai] + mx[ai]) * 0.5
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        if native.free then
+            if okA and a then pcall(native.free, a) end
+            if okB and b then pcall(native.free, b) end
+        end
+        dbg("hoseMeasure: axis=" .. tostring(hoseDim.axis) .. " len=" .. tostring(hoseDim.len) .. " center=" .. tostring(hoseDim.center))
+        return hoseDim
+    end
+    local function hoseCreateSeg()
+        local px, py, pz = ncall("GET_ENTITY_COORDS", ped(), true)
+        local ok, obj = pcall(ncall, "CREATE_OBJECT", hoseModelHash, px or 0.0, py or 0.0, (pz or 0.0) + 0.5, false, true, false)
+        if not ok or not obj or obj == 0 then return nil end
+        pcall(ncall, "SET_ENTITY_AS_MISSION_ENTITY", obj, true, true)
+        pcall(ncall, "SET_ENTITY_COLLISION", obj, false, false)
+        pcall(ncall, "FREEZE_ENTITY_POSITION", obj, true)
+        hoseSegs[#hoseSegs + 1] = obj
+        return obj
+    end
+    local function hosePlaceSeg(obj, mx, my, mz, dx, dy, dz)
+        local d = hoseDim
+        local c = d.center
+        local x, y, z = mx - dx * c, my - dy * c, mz - dz * c
+        local pitch = math.deg(math.asin(math.max(-1.0, math.min(1.0, dz))))
+        local yaw   = math.deg(math.atan(-dx, dy))
+        local rx, ry, rz
+        if d.axis == "z" then
+            rx, ry, rz = pitch - 90.0, 0.0, yaw
+        elseif d.axis == "x" then
+            rx, ry, rz = 0.0, -pitch, yaw + 90.0
+        else
+            rx, ry, rz = pitch, 0.0, yaw
+        end
+        ncall("SET_ENTITY_COORDS_NO_OFFSET", obj, x, y, z, false, false, false)
+        ncall("SET_ENTITY_ROTATION", obj, rx, ry, rz, 2, true)
+    end
+    local function hoseSetVisible(count)
+        if count == hoseVisCount then return end
+        for i = 1, #hoseSegs do
+            if exists(hoseSegs[i]) then
+                pcall(ncall, "SET_ENTITY_VISIBLE", hoseSegs[i], i <= count, false)
+            end
+        end
+        hoseVisCount = count
+    end
+    local function drawHoseProp()
+        if nozzleObj == nil or nozzleObj == "virtual" or not nozzleStillExists() then
+            hoseSetVisible(0)
+            return
+        end
+        local nx, ny, nz = ncall("GET_ENTITY_COORDS", nozzleObj, true)
+        if not nx or not hoseAnchor then return end
+        local ax, ay, az, gz = hoseAnchor[1], hoseAnchor[2], hoseAnchor[3], hoseAnchor[4]
+        local dim = hoseMeasure()
+        local chord = math.sqrt((nx - ax) ^ 2 + (ny - ay) ^ 2 + (nz - az) ^ 2)
+        local sag = math.min(1.2, Config.hoseLineSag * (dist2d(ax, ay, nx, ny) / 3.0))
+        local total = chord + sag * 0.9
+        local n = math.max(1, math.min(Config.hoseMaxSegments, math.ceil(total / math.max(0.1, dim.len))))
+        -- buat potongan yang kurang (maks 1 per frame)
+        if #hoseSegs < n then
+            if not hoseCreateSeg() then
+                -- model addon/tidak valid -> selang garis
+                hosePropOn, hoseModeNow, hoseLineOn = false, "line", true
+                hoseSetVisible(0)
+                return
+            end
+        end
+        n = math.min(n, #hoseSegs)
+        if n < 1 then return end
+        local function pt(t)
+            local z = az + (nz - az) * t - sag * 4.0 * t * (1.0 - t)
+            if z < gz then z = gz end
+            return ax + (nx - ax) * t, ay + (ny - ay) * t, z
+        end
+        local x0, y0, z0 = pt(0.0)
+        for i = 1, n do
+            local x1, y1, z1 = pt(i / n)
+            local dx, dy, dz = x1 - x0, y1 - y0, z1 - z0
+            local l = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if l > 0.001 then
+                dx, dy, dz = dx / l, dy / l, dz / l
+                hosePlaceSeg(hoseSegs[i], (x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5, dx, dy, dz)
+            end
+            x0, y0, z0 = x1, y1, z1
+        end
+        hoseSetVisible(n)
+    end
+    -- Tahap "loading": siapkan texture rope / model prop selang (non-blocking). true = boleh lanjut.
     local function hoseAssetsReady(now)
+        if hoseModeNow == "prop" then
+            if #hoseSegs > 0 then return true end
+            hoseModelHash = hoseModelHash or ncall("GET_HASH_KEY", Config.hoseModel)
+            ncall("REQUEST_MODEL", hoseModelHash)
+            if truthy(ncall("HAS_MODEL_LOADED", hoseModelHash)) then return true end
+            if not hoseLoadStartAt then hoseLoadStartAt = now end
+            if now - hoseLoadStartAt >= Config.hoseTextureTimeoutMs then
+                hoseModeNow = "line" -- model selang tidak ketemu/tidak load -> selang garis
+                return true
+            end
+            return false
+        end
         if hoseModeNow ~= "rope" then return true end
         if truthy(ncall("ROPE_ARE_TEXTURES_LOADED")) then return true end
         if not hoseTexRequested then
@@ -1308,6 +1458,12 @@ local function createFuel()
         local rec = npcRec
         local ax, ay, az = rec.px, rec.py, rec.pz + Config.hosePumpZ
         hoseAnchor = { ax, ay, az, rec.pz + 0.05 }
+        if hoseModeNow == "prop" then
+            hoseModelHash = hoseModelHash or ncall("GET_HASH_KEY", Config.hoseModel)
+            hoseMeasure()
+            hosePropOn = true
+            return
+        end
         if hoseModeNow == "rope" then
             local ptr  = ropePointer()
             local pump = ncall("GET_CLOSEST_OBJECT_OF_TYPE", rec.px, rec.py, rec.pz, 1.5, rec.pumpHash, false, false, false)
@@ -1333,6 +1489,10 @@ local function createFuel()
     end
     hoseStop = function()
         hoseLineOn = false
+        if hosePropOn then
+            hosePropOn = false
+            hoseSetVisible(0) -- cuma disembunyikan, tidak di-delete
+        end
         if hoseRope then
             local rope = hoseRope
             hoseRope = nil
@@ -1345,6 +1505,7 @@ local function createFuel()
         end
     end
     local function drawHoseLine()
+        if hosePropOn then drawHoseProp() return end
         if not hoseLineOn or not hoseAnchor then return end
         if nozzleObj == nil or nozzleObj == "virtual" or not nozzleStillExists() then return end
         local nx, ny, nz = ncall("GET_ENTITY_COORDS", nozzleObj, true)
