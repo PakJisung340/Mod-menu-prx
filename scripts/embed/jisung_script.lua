@@ -353,8 +353,9 @@ local function createFuel()
         npcRescanEveryMs    = 15000, -- atau tiap sekian ms
         npcSwitchMargin     = 0.4,   -- petugas aktif baru harus lebih dekat sekian m baru dipilih (anti-flicker)
         -- SELANG POMPA -> NOZZLE (muncul selama petugas mengisi)
-        hoseMode            = "prop",-- "prop" = rantai prop hoseModel (ujung 1 di pompa, ujung 2 di nozzle),
-                                     -- "rope" = rope asli GTA (ADD_ROPE), "line" = digambar DRAW_LINE
+        hoseMode            = "rope",-- "rope" = rope asli GTA seperti lc_fuel (ADD_ROPE + ACTIVATE_PHYSICS +
+                                     -- ATTACH_ENTITIES_TO_ROPE: ujung 1 di pompa, ujung 2 di nozzle),
+                                     -- "prop" = rantai prop hoseModel, "line" = digambar DRAW_LINE
                                      -- (tanpa entity/rope, paling aman), "off" = tanpa selang.
                                      -- Kalau prop gagal dibuat / model tak ketemu -> otomatis jatuh ke "line".
         hoseModel           = "prop_cs_fuel_hose", -- model selang (mode "prop")
@@ -362,9 +363,17 @@ local function createFuel()
         hoseModelAxis       = "auto",-- sumbu panjang model: "auto" (diukur GET_MODEL_DIMENSIONS), atau "x"/"y"/"z"
         hoseModelLength     = 1.0,   -- panjang 1 potong (m) kalau pengukuran otomatis gagal
         hoseRopeType        = 1,     -- tipe rope GTA (coba 1..4 kalau tampilannya kurang pas)
-        hosePumpZ           = 1.1,   -- tinggi titik selang di prop pompa (m dari dasar pompa)
-        hoseExtraLength     = 2.0,   -- kelonggaran panjang selang di atas jarak pompa -> mobil (m)
-        hoseMaxLength       = 14.0,
+        hosePumpZ           = 2.1,   -- tinggi titik selang di pompa yang tidak ada di hosePumpUp (m)
+        hosePumpUp          = {      -- tinggi titik tempel selang per model pompa (dari lc_fuel config.lua)
+            prop_gas_pump_1a = 2.3, prop_gas_pump_1b = 2.3, prop_gas_pump_1c = 2.3, prop_gas_pump_1d = 2.3,
+            prop_gas_pump_old2 = 1.6, prop_gas_pump_old3 = 1.6,
+        },
+        hoseNozzleOffset    = { 0.0, -0.033, -0.195 }, -- titik tempel di nozzle (offset lokal, dari lc_fuel)
+        hoseRopeLength      = 4.0,   -- panjang awal rope (lc_fuel: 4.0)
+        hoseRopeMax         = 14.0,  -- panjang maks rope (lc_fuel: 10.0; 14 biar muat serviceRadius)
+        hoseRopeMin         = 0.0,
+        hoseAttachLength    = 30.0,  -- parameter length di ATTACH_ENTITIES_TO_ROPE (lc_fuel: 30.0)
+        hoseAttachDelayMs   = 100,   -- jeda setelah ACTIVATE_PHYSICS sebelum attach (lc_fuel: Wait(100))
         hoseTextureTimeoutMs= 3000,  -- tunggu texture rope sebegini lama; kalau tak kunjung siap -> mode "line"
         hoseLineSag         = 0.45,  -- (mode line) seberapa melorot selangnya
         hoseLineSegments    = 10,    -- (mode line) jumlah segmen kurva
@@ -1277,6 +1286,7 @@ local function createFuel()
     local hoseRope        = nil
     local hoseLineOn      = false
     local hoseAnchor      = nil -- { x, y, z, groundZ }
+    local hoseRopePending = nil -- { rope, pump, at } : attach rope ditunda ~100 ms setelah ACTIVATE_PHYSICS
     local hoseTexRequested = false
     local hoseLoadStartAt = nil
     local ropePtr         = nil
@@ -1456,7 +1466,15 @@ local function createFuel()
         if hoseModeNow == "off" or not npcRec or nozzleObj == nil or nozzleObj == "virtual" then return end
         if not nozzleStillExists() then return end
         local rec = npcRec
-        local ax, ay, az = rec.px, rec.py, rec.pz + Config.hosePumpZ
+        if not rec.upZ then
+            rec.upZ = Config.hosePumpZ
+            for _, name in ipairs(Config.pumpModels) do
+                if ncall("GET_HASH_KEY", name) == rec.pumpHash and Config.hosePumpUp[name] then
+                    rec.upZ = Config.hosePumpUp[name]
+                end
+            end
+        end
+        local ax, ay, az = rec.px, rec.py, rec.pz + rec.upZ
         hoseAnchor = { ax, ay, az, rec.pz + 0.05 }
         if hoseModeNow == "prop" then
             hoseModelHash = hoseModelHash or ncall("GET_HASH_KEY", Config.hoseModel)
@@ -1465,21 +1483,20 @@ local function createFuel()
             return
         end
         if hoseModeNow == "rope" then
+            -- Meniru lc_fuel CreateRopeToPump(): AddRope di titik tempel pompa -> ActivatePhysics ->
+            -- (tunggu ~100 ms) -> AttachEntitiesToRope(pompa, nozzle). Attach ditunda lewat hoseRopePending.
             local ptr  = ropePointer()
             local pump = ncall("GET_CLOSEST_OBJECT_OF_TYPE", rec.px, rec.py, rec.pz, 1.5, rec.pumpHash, false, false, false)
-            local nx, ny, nz = ncall("GET_ENTITY_COORDS", nozzleObj, true)
-            local vx, vy = ncall("GET_ENTITY_COORDS", veh, true)
-            if ptr and pump and pump ~= 0 and nx and vx then
-                local len = dist2d(rec.px, rec.py, vx, vy) + Config.hoseExtraLength
-                len = math.max(4.0, math.min(Config.hoseMaxLength, len))
+            if ptr and pump and pump ~= 0 then
                 dbg("hoseStart: sebelum ADD_ROPE")
                 local ok, rope = pcall(ncall, "ADD_ROPE", ax, ay, az, 0.0, 0.0, 0.0,
-                    len, Config.hoseRopeType, len, 1.0, 0.5, false, false, false, 1.0, false, nil)
+                    Config.hoseRopeLength, Config.hoseRopeType, Config.hoseRopeMax, Config.hoseRopeMin,
+                    1.0, false, false, false, 1.0, true, nil)
                 if ok and rope and rope ~= 0 and rope ~= -1 then
                     hoseRope = rope
-                    dbg("hoseStart: sebelum ATTACH_ENTITIES_TO_ROPE")
-                    pcall(ncall, "ATTACH_ENTITIES_TO_ROPE", rope, pump, nozzleObj,
-                        ax, ay, az, nx, ny, nz, len, false, false, nil, nil)
+                    pcall(ncall, "ACTIVATE_PHYSICS", rope)
+                    hoseRopePending = { rope = rope, pump = pump,
+                        at = (ncall("GET_GAME_TIMER") or 0) + Config.hoseAttachDelayMs }
                     return
                 end
             end
@@ -1489,6 +1506,7 @@ local function createFuel()
     end
     hoseStop = function()
         hoseLineOn = false
+        hoseRopePending = nil
         if hosePropOn then
             hosePropOn = false
             hoseSetVisible(0) -- cuma disembunyikan, tidak di-delete
@@ -1504,7 +1522,26 @@ local function createFuel()
             end
         end
     end
+    local function processHoseRopeAttach()
+        local pd = hoseRopePending
+        if not pd then return end
+        if (ncall("GET_GAME_TIMER") or 0) < pd.at then return end
+        hoseRopePending = nil
+        if pd.rope ~= hoseRope or not hoseAnchor then return end
+        if nozzleObj == nil or nozzleObj == "virtual" or not nozzleStillExists() then return end
+        local o = Config.hoseNozzleOffset
+        local nx, ny, nz = ncall("GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", nozzleObj, o[1], o[2], o[3])
+        if not (nx and ny and nz) then
+            nx, ny, nz = ncall("GET_ENTITY_COORDS", nozzleObj, true)
+        end
+        if not nx then return end
+        dbg("hose: sebelum ATTACH_ENTITIES_TO_ROPE")
+        pcall(ncall, "ATTACH_ENTITIES_TO_ROPE", pd.rope, pd.pump, nozzleObj,
+            hoseAnchor[1], hoseAnchor[2], hoseAnchor[3], nx, ny, nz,
+            Config.hoseAttachLength, false, false, nil, nil)
+    end
     local function drawHoseLine()
+        processHoseRopeAttach()
         if hosePropOn then drawHoseProp() return end
         if not hoseLineOn or not hoseAnchor then return end
         if nozzleObj == nil or nozzleObj == "virtual" or not nozzleStillExists() then return end
