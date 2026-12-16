@@ -341,6 +341,28 @@ local function createFuel()
         npcPourAnim      = true,  -- false kalau animasi tuang bikin crash
         npcAnimDict      = "timetable@gardener@filling_can",
         npcAnimName      = "gar_ig_5_filling_can",
+        -- 1 PETUGAS PER PROP POMPA
+        -- Tidak ada native untuk "list semua objek", jadi pompa dicari dengan scan grid kecil
+        -- (GET_CLOSEST_OBJECT_OF_TYPE di banyak titik) yang DIBAGI ke beberapa frame.
+        npcMax              = 10,    -- batas total ped petugas hidup sekaligus (ped TIDAK pernah di-delete;
+                                     -- kalau penuh, ped terjauh dipindah/didaur ulang ke pompa yang lebih dekat)
+        npcScanStep         = 2.6,   -- jarak antar titik scan (m)
+        npcScanProbeRadius  = 2.2,   -- radius cari pompa dari tiap titik scan (m)
+        npcScanPerFrame     = 6,     -- jumlah titik scan per frame (tiap titik = 1 native per model pompa)
+        npcRescanMoveDist   = 10.0,  -- scan ulang kalau player sudah pindah sejauh ini dari titik scan terakhir
+        npcRescanEveryMs    = 15000, -- atau tiap sekian ms
+        npcSwitchMargin     = 0.4,   -- petugas aktif baru harus lebih dekat sekian m baru dipilih (anti-flicker)
+        -- SELANG POMPA -> NOZZLE (muncul selama petugas mengisi)
+        hoseMode            = "rope",-- "rope" = rope asli GTA (ADD_ROPE, fisika), "line" = digambar DRAW_LINE
+                                     -- (tanpa entity/rope, paling aman), "off" = tanpa selang.
+                                     -- Kalau crash setelah petugas ambil nozzle -> ganti ke "line".
+        hoseRopeType        = 1,     -- tipe rope GTA (coba 1..4 kalau tampilannya kurang pas)
+        hosePumpZ           = 1.1,   -- tinggi titik selang di prop pompa (m dari dasar pompa)
+        hoseExtraLength     = 2.0,   -- kelonggaran panjang selang di atas jarak pompa -> mobil (m)
+        hoseMaxLength       = 14.0,
+        hoseTextureTimeoutMs= 3000,  -- tunggu texture rope sebegini lama; kalau tak kunjung siap -> mode "line"
+        hoseLineSag         = 0.45,  -- (mode line) seberapa melorot selangnya
+        hoseLineSegments    = 10,    -- (mode line) jumlah segmen kurva
         -- Konsumsi BBM saat nyetir
         fuelConsumptionRate   = 0.00005, -- % BBM berkurang per ms saat kendaraan bergerak (>1 m/s)
                                          -- 0.0005 = 1 tangki penuh (100%) habis dlm ~200 detik (~3.3 menit)
@@ -623,6 +645,7 @@ local function createFuel()
     -- Tiap tahap MINIMAL berjarak 1 frame dari tahap sebelumnya -- tidak
     -- pernah 2 native "berat" dipanggil di frame yang sama.
     local pendingTeardown = nil -- { obj=<handle>, phase="detach"|"freeze"|"delete", nextAt=<ms> }
+    local hoseStop -- forward declaration; diisi di bagian SELANG POMPA (dipanggil dari removeNozzle)
     local function scheduleTeardown(obj)
         -- kalau masih ada teardown lama untuk objek LAIN yang belum kelar (jarang
         -- terjadi karena sekarang cuma ada 1 objek nozzle yang dipakai ulang),
@@ -790,6 +813,8 @@ local function createFuel()
     -- sesi script (tersembunyi saat tidak dipakai) -- tidak menumpuk walau tak
     -- pernah dihapus.
     local function removeNozzle()
+        -- selang dihapus DULUAN (rope menempel ke objek nozzle), sebelum nozzle disembunyikan/detach
+        if hoseStop then hoseStop() end
         if not Config.spawnNozzleObject then
             nozzleObj   = nil
             nozzleStage = "none"
@@ -947,7 +972,8 @@ local function createFuel()
     ----------------------------------------------------------------------
     local isRefueling = false
     local npc        = nil
-    local npcPost    = nil -- { x, y, z, h } posisi standby di samping pompa
+    local npcPost    = nil -- { x, y, z, h } posisi standby di samping pompa (milik petugas AKTIF)
+    local npcRec     = nil -- record pompa milik petugas AKTIF (lihat pumpRegistry)
     local npcPath    = {}  -- antrian titik jalan
     local npcStepAt  = nil -- batas waktu titik yang sedang dituju
     local npcWayBack = {}
@@ -974,64 +1000,188 @@ local function createFuel()
         ncall("CLEAR_PED_TASKS", npc)
     end
 
-    local function findPumpPost(p)
-        local px, py, pz = ncall("GET_ENTITY_COORDS", p, true)
-        if not px then return nil end
-        local best, bestD, bx, by, bz
-        for _, hash in ipairs(getPumpModelHashes()) do
-            local obj = ncall("GET_CLOSEST_OBJECT_OF_TYPE", px, py, pz, Config.npcSearchRadius, hash, false, false, false)
-            if obj and obj ~= 0 then
-                local x, y, z = ncall("GET_ENTITY_COORDS", obj, true)
-                local d = x and dist2d(px, py, x, y)
-                if d and (not bestD or d < bestD) then best, bestD, bx, by, bz = obj, d, x, y, z end
-            end
-        end
-        if not best then return nil end
-        local h = ncall("GET_ENTITY_HEADING", best) or 0.0
-        local r = math.rad(h)
-        return {
-            x = bx + math.cos(r) * Config.npcOffsetX - math.sin(r) * Config.npcOffsetY,
-            y = by + math.sin(r) * Config.npcOffsetX + math.cos(r) * Config.npcOffsetY,
-            z = bz,
-            h = (h + 90.0 + Config.npcHeadingOffset) % 360.0, -- menghadap menjauhi pompa
-        }
-    end
-
     local function placeNpc()
         ncall("SET_ENTITY_COORDS", npc, npcPost.x, npcPost.y, npcPost.z, false, false, false, false)
         npcStand()
     end
 
-    -- Pastikan ada petugas di pompa terdekat (dicek tiap 1 detik).
-    local function updateAttendant(p, now)
-        if now < nextPostAt then return end
-        nextPostAt = now + 1000
-        if npcPost and exists(npc) then
-            local px, py = ncall("GET_ENTITY_COORDS", p, true)
-            if px and dist2d(px, py, npcPost.x, npcPost.y) <= Config.npcSearchRadius + 5.0 then return end
+    ----------------------------------------------------------------------
+    -- DAFTAR POMPA + 1 PETUGAS PER POMPA
+    --  * pumpRegistry : semua pompa yang pernah ketemu (key = koordinat), beserta pos berdiri petugas
+    --  * scan         : scan grid time-sliced di sekitar player buat nemu SEMUA prop pompa
+    --  * petugas AKTIF (npc/npcPost/npcRec) = petugas terdekat dengan player, dipilih ulang tiap 200 ms
+    --    selama tidak ada layanan berjalan. Seluruh alur BBM di tick() tetap memakai `npc` seperti dulu.
+    ----------------------------------------------------------------------
+    local pumpRegistry = {}
+    local pumpList     = {}
+    local scan         = nil
+    local lastScanX, lastScanY = nil, nil
+    local nextScanAt   = 0
+    local nextSelectAt = 0
+
+    local function registerPump(obj, hash)
+        local x, y, z = ncall("GET_ENTITY_COORDS", obj, true)
+        if not x then return end
+        local key = math.floor(x * 10.0 + 0.5) .. ":" .. math.floor(y * 10.0 + 0.5)
+        if pumpRegistry[key] then return end
+        local h = ncall("GET_ENTITY_HEADING", obj) or 0.0
+        local r = math.rad(h)
+        local rec = {
+            key = key, ped = nil, pumpHash = hash, px = x, py = y, pz = z,
+            post = {
+                x = x + math.cos(r) * Config.npcOffsetX - math.sin(r) * Config.npcOffsetY,
+                y = y + math.sin(r) * Config.npcOffsetX + math.cos(r) * Config.npcOffsetY,
+                z = z,
+                h = (h + 90.0 + Config.npcHeadingOffset) % 360.0, -- menghadap menjauhi pompa
+            },
+        }
+        pumpRegistry[key] = rec
+        pumpList[#pumpList + 1] = rec
+    end
+
+    local function beginScan(p, now)
+        local x, y, z = ncall("GET_ENTITY_COORDS", p, true)
+        if not x then return end
+        lastScanX, lastScanY = x, y
+        nextScanAt = now + Config.npcRescanEveryMs
+        -- pra-cek murah: kalau tidak ada satu pun pompa dalam radius, tidak usah scan grid
+        local any = false
+        for _, hash in ipairs(getPumpModelHashes()) do
+            local obj = ncall("GET_CLOSEST_OBJECT_OF_TYPE", x, y, z, Config.npcSearchRadius, hash, false, false, false)
+            if obj and obj ~= 0 then
+                any = true
+                registerPump(obj, hash)
+            end
         end
-        local post = findPumpPost(p)
-        if not post then return end
-        if exists(npc) and not truthy(ncall("IS_ENTITY_DEAD", npc)) then
-            npcPost, npcPath = post, {}
-            placeNpc()
-            return
+        if not any then return end
+        local R, step = Config.npcSearchRadius, Config.npcScanStep
+        local n = math.floor(R / step)
+        local pts = {}
+        for ix = -n, n do
+            for iy = -n, n do
+                local dx, dy = ix * step, iy * step
+                local d2 = dx * dx + dy * dy
+                if d2 <= R * R then pts[#pts + 1] = { x + dx, y + dy, d2 } end
+            end
+        end
+        table.sort(pts, function(a, b) return a[3] < b[3] end) -- titik terdekat player diproses duluan
+        scan = { pts = pts, i = 1, z = z - 1.0, seen = {} }
+    end
+
+    local function processScan()
+        if not scan then return end
+        local hashes = getPumpModelHashes()
+        for _ = 1, Config.npcScanPerFrame do
+            local pt = scan.pts[scan.i]
+            if not pt then scan = nil return end
+            scan.i = scan.i + 1
+            for _, hash in ipairs(hashes) do
+                local obj = ncall("GET_CLOSEST_OBJECT_OF_TYPE", pt[1], pt[2], scan.z, Config.npcScanProbeRadius, hash, false, false, false)
+                if obj and obj ~= 0 and not scan.seen[obj] then
+                    scan.seen[obj] = true
+                    registerPump(obj, hash)
+                end
+            end
+        end
+    end
+
+    local function standAt(ped_, post)
+        ncall("SET_ENTITY_COORDS", ped_, post.x, post.y, post.z, false, false, false, false)
+        ncall("SET_ENTITY_HEADING", ped_, post.h)
+        ncall("TASK_STAND_STILL", ped_, -1)
+    end
+
+    local function pedAlive(ped_)
+        return exists(ped_) and not truthy(ncall("IS_ENTITY_DEAD", ped_))
+    end
+
+    -- Beri petugas ke pompa `rec`. Return true kalau ada "aksi" (spawn / daur ulang / nunggu model)
+    -- supaya cuma 1 aksi berat per siklus.
+    local function provideAttendant(rec, px, py)
+        local count, farRec, farD = 0, nil, -1.0
+        for _, r in ipairs(pumpList) do
+            if r.ped and exists(r.ped) then
+                count = count + 1
+                if r ~= npcRec and r ~= rec then
+                    local d = dist2d(px, py, r.post.x, r.post.y)
+                    if d > farD then farRec, farD = r, d end
+                end
+            end
+        end
+        if count >= Config.npcMax then
+            -- penuh: daur ulang ped terjauh (hanya kalau lebih jauh dari pompa ini). TANPA DELETE_PED.
+            if not farRec or farD <= dist2d(px, py, rec.post.x, rec.post.y) then return false end
+            local ped_ = farRec.ped
+            farRec.ped = nil
+            ncall("CLEAR_PED_TASKS", ped_)
+            rec.ped = ped_
+            standAt(ped_, rec.post)
+            return true
         end
         local hash = ncall("GET_HASH_KEY", Config.npcModel)
         ncall("REQUEST_MODEL", hash)
-        if not truthy(ncall("HAS_MODEL_LOADED", hash)) then
-            nextPostAt = now -- cek lagi frame berikutnya
-            return
-        end
-        local ped_ = ncall("CREATE_PED", 26, hash, post.x, post.y, post.z, post.h, false, false)
+        if not truthy(ncall("HAS_MODEL_LOADED", hash)) then return true end -- cek lagi siklus berikutnya
+        local ped_ = ncall("CREATE_PED", 26, hash, rec.post.x, rec.post.y, rec.post.z, rec.post.h, false, false)
         ncall("SET_MODEL_AS_NO_LONGER_NEEDED", hash)
-        if not exists(ped_) then return end
-        npc, npcPost, npcPath = ped_, post, {}
-        ncall("SET_ENTITY_AS_MISSION_ENTITY", npc, true, true)
-        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", npc, true)
-        ncall("SET_ENTITY_INVINCIBLE", npc, true)
-        ncall("SET_PED_FLEE_ATTRIBUTES", npc, 0, false)
-        npcStand()
+        if not exists(ped_) then return true end
+        ncall("SET_ENTITY_AS_MISSION_ENTITY", ped_, true, true)
+        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", ped_, true)
+        ncall("SET_ENTITY_INVINCIBLE", ped_, true)
+        ncall("SET_PED_FLEE_ATTRIBUTES", ped_, 0, false)
+        rec.ped = ped_
+        ncall("SET_ENTITY_HEADING", ped_, rec.post.h)
+        ncall("TASK_STAND_STILL", ped_, -1)
+        return true
+    end
+
+    -- Dipanggil tiap frame: scan pompa (dicicil) + pastikan tiap pompa dekat player punya petugas.
+    local function updateAttendants(p, now)
+        processScan()
+        if now < nextPostAt then return end
+        nextPostAt = now + 250
+        local px, py = ncall("GET_ENTITY_COORDS", p, true)
+        if not px then return end
+        if not scan and (now >= nextScanAt or not lastScanX
+            or dist2d(px, py, lastScanX, lastScanY) >= Config.npcRescanMoveDist) then
+            beginScan(p, now)
+        end
+        local near = {}
+        for _, rec in ipairs(pumpList) do
+            local d = dist2d(px, py, rec.post.x, rec.post.y)
+            if d <= Config.npcSearchRadius + 5.0 then near[#near + 1] = { rec = rec, d = d } end
+        end
+        table.sort(near, function(a, b) return a.d < b.d end)
+        for _, e in ipairs(near) do
+            local rec = e.rec
+            if not (rec.ped and pedAlive(rec.ped)) then
+                rec.ped = nil
+                if provideAttendant(rec, px, py) then return end
+            end
+        end
+    end
+
+    -- Pilih petugas AKTIF = yang paling dekat player. Hanya saat idle (tidak ada layanan / jalan pulang).
+    local function selectActiveAttendant(p, now)
+        if nozzleStage ~= "none" or isRefueling or #npcPath > 0 then return end
+        if now < nextSelectAt then return end
+        nextSelectAt = now + 200
+        local px, py = ncall("GET_ENTITY_COORDS", p, true)
+        if not px then return end
+        local best, bestD
+        for _, r in ipairs(pumpList) do
+            if r.ped and exists(r.ped) then
+                local d = dist2d(px, py, r.post.x, r.post.y)
+                if not bestD or d < bestD then best, bestD = r, d end
+            end
+        end
+        if not best or best == npcRec then return end
+        local curOk = npcRec and npcRec.ped == npc and pedAlive(npc)
+        if curOk then
+            local curD = dist2d(px, py, npcRec.post.x, npcRec.post.y)
+            if bestD > curD - Config.npcSwitchMargin then return end
+        end
+        npcRec, npc, npcPost = best, best.ped, best.post
+        npcPath, npcStepAt, npcWayBack = {}, nil, {}
     end
 
     local function updateNpcWalk(now)
@@ -1109,6 +1259,112 @@ local function createFuel()
         if truthy(ncall("HAS_ANIM_DICT_LOADED", Config.npcAnimDict)) then
             ncall("TASK_PLAY_ANIM", npc, Config.npcAnimDict, Config.npcAnimName,
                 8.0, -8.0, -1, 49, 0.0, false, false, false)
+        end
+    end
+
+    ----------------------------------------------------------------------
+    -- SELANG POMPA -> NOZZLE
+    --  mode "rope": rope asli GTA, ujung 1 di prop pompa, ujung 2 di prop nozzle (yang dipegang petugas).
+    --  mode "line": selang digambar tiap frame dengan DRAW_LINE (kurva melorot) -- tanpa entity/rope.
+    --  Rope dibuat saat petugas mulai jalan bawa nozzle, dihapus (DELETE_ROPE) di removeNozzle().
+    ----------------------------------------------------------------------
+    local hoseModeNow     = Config.hoseMode
+    local hoseRope        = nil
+    local hoseLineOn      = false
+    local hoseAnchor      = nil -- { x, y, z, groundZ }
+    local hoseTexRequested = false
+    local hoseLoadStartAt = nil
+    local ropePtr         = nil
+    local function ropePointer()
+        if ropePtr == nil then
+            ropePtr = false
+            if native and native.alloc and native.poke then
+                local ok, ptr = pcall(native.alloc, 4)
+                if ok and ptr then ropePtr = ptr end
+            end
+        end
+        return ropePtr or nil
+    end
+    -- Tahap "loading": siapkan texture rope (non-blocking). true = boleh lanjut.
+    local function hoseAssetsReady(now)
+        if hoseModeNow ~= "rope" then return true end
+        if truthy(ncall("ROPE_ARE_TEXTURES_LOADED")) then return true end
+        if not hoseTexRequested then
+            hoseTexRequested = true
+            ncall("ROPE_LOAD_TEXTURES")
+        end
+        if not hoseLoadStartAt then hoseLoadStartAt = now end
+        if now - hoseLoadStartAt >= Config.hoseTextureTimeoutMs then
+            hoseModeNow = "line" -- texture rope tidak kunjung siap -> pakai selang garis
+            return true
+        end
+        return false
+    end
+    local function hoseStart(veh)
+        hoseStop()
+        hoseLoadStartAt = nil
+        if hoseModeNow == "off" or not npcRec or nozzleObj == nil or nozzleObj == "virtual" then return end
+        if not nozzleStillExists() then return end
+        local rec = npcRec
+        local ax, ay, az = rec.px, rec.py, rec.pz + Config.hosePumpZ
+        hoseAnchor = { ax, ay, az, rec.pz + 0.05 }
+        if hoseModeNow == "rope" then
+            local ptr  = ropePointer()
+            local pump = ncall("GET_CLOSEST_OBJECT_OF_TYPE", rec.px, rec.py, rec.pz, 1.5, rec.pumpHash, false, false, false)
+            local nx, ny, nz = ncall("GET_ENTITY_COORDS", nozzleObj, true)
+            local vx, vy = ncall("GET_ENTITY_COORDS", veh, true)
+            if ptr and pump and pump ~= 0 and nx and vx then
+                local len = dist2d(rec.px, rec.py, vx, vy) + Config.hoseExtraLength
+                len = math.max(4.0, math.min(Config.hoseMaxLength, len))
+                dbg("hoseStart: sebelum ADD_ROPE")
+                local ok, rope = pcall(ncall, "ADD_ROPE", ax, ay, az, 0.0, 0.0, 0.0,
+                    len, Config.hoseRopeType, len, 1.0, 0.5, false, false, false, 1.0, false, nil)
+                if ok and rope and rope ~= 0 and rope ~= -1 then
+                    hoseRope = rope
+                    dbg("hoseStart: sebelum ATTACH_ENTITIES_TO_ROPE")
+                    pcall(ncall, "ATTACH_ENTITIES_TO_ROPE", rope, pump, nozzleObj,
+                        ax, ay, az, nx, ny, nz, len, false, false, nil, nil)
+                    return
+                end
+            end
+            -- rope gagal dibuat -> selang garis untuk layanan ini
+        end
+        hoseLineOn = true
+    end
+    hoseStop = function()
+        hoseLineOn = false
+        if hoseRope then
+            local rope = hoseRope
+            hoseRope = nil
+            local ptr = ropePointer()
+            if ptr then
+                dbg("hoseStop: sebelum DELETE_ROPE")
+                pcall(native.poke, ptr, "i32", rope)
+                pcall(ncall, "DELETE_ROPE", ptr)
+            end
+        end
+    end
+    local function drawHoseLine()
+        if not hoseLineOn or not hoseAnchor then return end
+        if nozzleObj == nil or nozzleObj == "virtual" or not nozzleStillExists() then return end
+        local nx, ny, nz = ncall("GET_ENTITY_COORDS", nozzleObj, true)
+        if not nx then return end
+        local ax, ay, az, gz = hoseAnchor[1], hoseAnchor[2], hoseAnchor[3], hoseAnchor[4]
+        local d   = dist2d(ax, ay, nx, ny)
+        local sag = math.min(1.2, Config.hoseLineSag * (d / 3.0))
+        local seg = Config.hoseLineSegments
+        local px, py, pz
+        for i = 0, seg do
+            local t = i / seg
+            local x = ax + (nx - ax) * t
+            local y = ay + (ny - ay) * t
+            local z = az + (nz - az) * t - sag * 4.0 * t * (1.0 - t)
+            if z < gz then z = gz end
+            if px then
+                ncall("DRAW_LINE", px, py, pz, x, y, z, 20, 20, 20, 255)
+                ncall("DRAW_LINE", px, py, pz + 0.012, x, y, z + 0.012, 20, 20, 20, 255)
+            end
+            px, py, pz = x, y, z
         end
     end
 
@@ -1207,8 +1463,10 @@ local function createFuel()
             updateFuelConsumption(lastVehicle, frameDiffMs)
             updateLowFuelBehavior(lastVehicle, now)
         end
-        updateAttendant(p, now)
+        updateAttendants(p, now)
+        selectActiveAttendant(p, now)
         updateNpcWalk(now)
+        drawHoseLine()
 
         local hasNpc = exists(npc) and npcPost ~= nil
         local npcDist = hasNpc and distanceBetween(p, npc) or 999.0
@@ -1230,8 +1488,9 @@ local function createFuel()
                 drawPrompt("Petugas mengambil nozzle...")
                 if abort then
                     nozzleStage = "none"
-                elseif nozzleModelReady() then
+                elseif nozzleModelReady() and hoseAssetsReady(now) then
                     attachNozzleToHand(npc)
+                    hoseStart(lastVehicle)
                     nozzleStage = "walking"
                     npcGoToTank(lastVehicle)
                 end
@@ -1300,6 +1559,7 @@ local function createFuel()
                     if ncall("IS_CONTROL_JUST_PRESSED", 0, Config.fuelSelectConfirmControl) then
                         setFuelType(lastVehicle, current.key)
                         fuelSelectOptions = nil
+                        hoseLoadStartAt = nil
                         requestNozzleModel()
                         nozzleStage = "loading"
                     elseif ncall("IS_CONTROL_JUST_PRESSED", 0, Config.fuelSelectCancelControl) then
@@ -1368,6 +1628,7 @@ local function createFuel()
     local function onActivate()
         lastFrameTime = 0
         nextPostAt = 0
+        nextScanAt = 0
     end
     return { onFrame = onFrame, onShutdown = onShutdown, onActivate = onActivate }
 end
