@@ -235,9 +235,9 @@ local function createFuel()
         -- diambil & proses isi BBM jalan seperti biasa.
         ------------------------------------------------------------------
         fuelTypes = {
-            { key = "pertalite", label = "Pertalite", color = { 40, 170, 80 }  }, -- hijau, sesuai branding Pertalite
-            { key = "pertamax",  label = "Pertamax",  color = { 30, 110, 210 } }, -- biru, sesuai branding Pertamax
-            { key = "solar",     label = "Solar",     color = { 230, 160, 20 } }, -- oranye/kuning, sesuai branding Solar
+            { key = "pertalite", label = "Pertalite", color = { 40, 170, 80 },  price = 10000, badge = "90" }, -- hijau; price = harga per liter
+            { key = "pertamax",  label = "Pertamax",  color = { 30, 110, 210 }, price = 12500, badge = "92" }, -- biru
+            { key = "solar",     label = "Solar",     color = { 230, 160, 20 }, price = 6800,  badge = "S"  }, -- oranye/kuning
         },
         -- Daftar model kendaraan yang HANYA boleh isi Solar (setara kendaraan
         -- dengan vfxVehicleInfo VFXVEHICLEINFO_BUS_GENERIC / VFXVEHICLEINFO_TRUCK_RIG
@@ -257,6 +257,33 @@ local function createFuel()
         },
         fuelSelectLeftControl    = 174, -- INPUT_FRONTEND_LEFT    -- geser pilihan BBM ke kiri
         fuelSelectRightControl   = 175, -- INPUT_FRONTEND_RIGHT   -- geser pilihan BBM ke kanan
+        -- PANEL BELI BBM (layout ala LC Fuel): jumlah liter, harga, stok pompa, isi tangki
+        fuelQtyUpControl      = 172,  -- D-pad atas  : tambah liter (tahan = cepat)
+        fuelQtyDownControl    = 173,  -- D-pad bawah : kurangi liter
+        fuelQtyRepeatDelayMs  = 350,  -- jeda sebelum auto-repeat saat tombol ditahan
+        fuelQtyRepeatMs       = 70,   -- interval auto-repeat
+        tankLiters            = 100.0,-- kapasitas tangki: 100% = sekian liter (semua kendaraan)
+        pumpStockLiters       = 1000.0,-- stok maks tiap pompa (liter)
+        pumpStockRegenPerSec  = 2.0,  -- stok pompa pulih sekian liter/detik
+        currencyPrefix        = "Rp ",
+        -- UANG: default memakai uang GTA bawaan (stat SPx_TOTAL_CASH), sama seperti job bus/derek menambah uang.
+        -- Saldo dibaca saat panel terbuka, dan DIPOTONG saat layanan selesai sesuai liter yang benar-benar masuk.
+        useGtaCash = true,
+        -- Mau pakai sistem uang sendiri? Isi dua fungsi ini (menimpa uang GTA), contoh:
+        --   moneyGet   = function() return MyMoney.get() end,
+        --   moneySpend = function(amount) MyMoney.sub(amount) end,
+        moneyGet   = nil,
+        moneySpend = nil,
+        -- POSISI PANEL: default tetap di bawah tengah layar. uiAnchorPump = true -> panel menempel di
+        -- prop pompa (proyeksi dunia -> layar, mengecil saat kamera menjauh); kalau pompa di luar layar /
+        -- proyeksi gagal otomatis kembali ke posisi tetap.
+        uiAnchorPump = false,
+        uiPanelW     = 0.42,  -- lebar panel (layar = 1.0) pada jarak uiRefDist
+        uiPanelH     = 0.22,
+        uiPumpZ      = 1.0,   -- tinggi titik pusat panel dari dasar pompa (m)
+        uiRefDist    = 2.5,   -- jarak kamera -> pompa (m) di mana panel berukuran normal
+        uiScaleMin   = 0.75,  -- batas skala panel (makin jauh makin kecil, tapi tetap terbaca)
+        uiScaleMax   = 1.5,
         fuelSelectConfirmControl = 201, -- INPUT_FRONTEND_ACCEPT  -- tombol X/Cross -- KONFIRMASI pilihan BBM
         fuelSelectCancelControl  = 202, -- INPUT_FRONTEND_CANCEL  -- tombol bulat/Circle (B di Xbox) -- BATALKAN pilihan
                                         -- Sesuaikan ketiga ID control di atas kalau ternyata beda
@@ -546,84 +573,211 @@ local function createFuel()
     -- lain digelapkan. Jumlah kotak menyesuaikan jumlah opsi yang valid buat
     -- kendaraan tsb (1 kotak kalau solar-only, 2 kalau pertalite/pertamax).
     ----------------------------------------------------------------------
-    local function drawFuelSelectUI(options, selectedIndex)
+    local function fmtMoney(n)
+        local str = tostring(math.floor((n or 0) + 0.5))
+        local out = str:reverse():gsub("(%d%d%d)", "%1."):reverse()
+        if out:sub(1, 1) == "." then out = out:sub(2) end
+        return (Config.currencyPrefix or "Rp ") .. out
+    end
+    -- stok pompa (liter), pulih pelan-pelan seiring waktu
+    local function getPumpStock(rec, now)
+        local maxS = Config.pumpStockLiters
+        if rec.stock == nil then rec.stock, rec.stockAt = maxS, now end
+        rec.stock   = math.min(maxS, rec.stock + (now - rec.stockAt) / 1000.0 * Config.pumpStockRegenPerSec)
+        rec.stockAt = now
+        return rec.stock
+    end
+    -- Uang GTA bawaan, pola sama dengan addMoney() job bus/derek: stat SP0/SP1/SP2_TOTAL_CASH
+    -- sesuai karakter yang dimainkan (Michael/Franklin/Trevor). Kalau model pemain berubah (mis. seragam
+    -- polisi), dipakai karakter terakhir yang dikenali.
+    local cashStat = nil
+    local cashCache, cashCacheAt = nil, -99999
+    local function gtaCashStat()
+        local okM, model = pcall(function() return ncall("GET_ENTITY_MODEL", ped()) end)
+        if okM and type(model) == "number" then
+            for i, name in ipairs({ "player_zero", "player_one", "player_two" }) do
+                local h = ncall("GET_HASH_KEY", name)
+                if type(h) == "number" and (model & 0xFFFFFFFF) == (h & 0xFFFFFFFF) then
+                    cashStat = ncall("GET_HASH_KEY", "SP" .. (i - 1) .. "_TOTAL_CASH")
+                    break
+                end
+            end
+        end
+        return cashStat
+    end
+    local function gtaCashRead()
+        if not (native and native.alloc and native.peek) then return nil end
+        local stat = gtaCashStat()
+        if not stat then return nil end
+        local val
+        local buf = native.alloc(8)
+        if buf then
+            if truthy(ncall("STAT_GET_INT", stat, buf, -1)) then val = native.peek(buf, "i32") end
+            if native.free then native.free(buf) end
+        end
+        return val
+    end
+    local function moneyNow(now)
+        if Config.moneyGet then
+            local ok, v = pcall(Config.moneyGet)
+            if ok and type(v) == "number" then return v end
+            return nil
+        end
+        if not Config.useGtaCash then return nil end
+        now = now or (ncall("GET_GAME_TIMER") or 0)
+        if now - cashCacheAt >= 500 then -- baca stat paling sering 2x/detik
+            cashCacheAt = now
+            local ok, v = pcall(gtaCashRead)
+            cashCache = ok and v or nil
+        end
+        return cashCache
+    end
+    local function spendMoney(amount)
+        if Config.moneySpend then pcall(Config.moneySpend, amount) return end
+        if not Config.useGtaCash then return end
+        pcall(function()
+            local cur = gtaCashRead()
+            local stat = cashStat
+            if cur and stat then
+                ncall("STAT_SET_INT", stat, math.max(0, cur - amount), true)
+                cashCache, cashCacheAt = math.max(0, cur - amount), -99999
+            end
+        end)
+    end
+    -- proyeksi koordinat dunia -> layar (0..1); nil kalau di belakang kamera / gagal
+    local function worldToScreen(x, y, z)
+        local ok, a, b, c = pcall(ncall, "GET_SCREEN_COORD_FROM_WORLD_COORD", x, y, z)
+        if not ok then return nil end
+        if type(b) == "number" and type(c) == "number" then
+            if a == false or a == 0 then return nil end
+            return b, c
+        end
+        return nil
+    end
+    local function uiRect(x, y, w, h, r, g, b, a)
+        ncall("DRAW_RECT", x, y, w, h, r, g, b, a or 255)
+    end
+    local function uiText(str, x, y, scale, r, g, b, a, font, center)
+        ncall("SET_TEXT_FONT", font or 4)
+        ncall("SET_TEXT_SCALE", scale, scale)
+        ncall("SET_TEXT_COLOUR", r, g, b, a or 255)
+        if center then ncall("SET_TEXT_CENTRE", true) end
+        ncall("BEGIN_TEXT_COMMAND_DISPLAY_TEXT", "STRING")
+        ncall("ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME", str)
+        ncall("END_TEXT_COMMAND_DISPLAY_TEXT", x, y - scale * 0.04)
+    end
+    ----------------------------------------------------------------------
+    -- HUD: PANEL BELI BBM (tahap "selecting")
+    --   kolom kiri : harga per liter, jumlah (- / +), stok pompa, isi tangki
+    --   kolom kanan: total bayar, uang kamu (uang GTA) / jenis BBM, tombol konfirmasi
+    --   bawah      : tab jenis BBM berwarna
+    -- Semua angka di bawah memakai koordinat layar "desain" (panel 0.29..0.71 x 0.665..0.885);
+    -- AR/AT memetakannya ke posisi/ukuran panel sebenarnya (tetap, atau menempel di pompa).
+    -- ui = { qty, price, total, stock, vehLiters, money, blocked, anchor }
+    ----------------------------------------------------------------------
+    local function drawFuelSelectUI(options, selectedIndex, ui)
         if not Config.hudTextEnabled then return end
         local n = options and #options or 0
-        if n == 0 then return end
-        local boxW, boxH = 0.075, 0.052
-        local gap        = 0.014
-        local totalW     = n * boxW + (n - 1) * gap
-        local centerX    = 0.5
-        local y          = 0.72
-        local startX     = centerX - totalW / 2 + boxW / 2
-        -- === PANEL BELAKANG (biar kebaca jelas di atas dunia game) ===
-        local panelH = boxH + 0.115
-        ncall("DRAW_RECT", centerX, y - 0.006, totalW + 0.05, panelH, 5, 5, 5, 215)
-        -- === JUDUL ===
-        ncall("SET_TEXT_FONT", 4)
-        ncall("SET_TEXT_SCALE", 0.33, 0.33)
-        ncall("SET_TEXT_COLOUR", 255, 255, 255, 255)
-        ncall("SET_TEXT_CENTRE", true)
-        ncall("BEGIN_TEXT_COMMAND_DISPLAY_TEXT", "STRING")
-        ncall("ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME", "PILIH JENIS BBM")
-        ncall("END_TEXT_COMMAND_DISPLAY_TEXT", centerX, y - boxH / 2 - 0.058)
-        -- === KOTAK PILIHAN ===
-        for i, ft in ipairs(options) do
-            local bx  = startX + (i - 1) * (boxW + gap)
-            local sel = (i == selectedIndex)
-            local col = ft.color or { 150, 150, 150 }
-            if sel then
-                -- outline putih tipis di belakang biar kotak terpilih "menyala"
-                ncall("DRAW_RECT", bx, y, boxW + 0.008, boxH + 0.008, 255, 255, 255, 160)
-                ncall("DRAW_RECT", bx, y, boxW, boxH, col[1], col[2], col[3], 240)
-            else
-                ncall("DRAW_RECT", bx, y, boxW, boxH, 30, 30, 34, 210)
+        if n == 0 or not ui then return end
+        local cur = options[selectedIndex] or options[1]
+        local col = cur.color or { 150, 150, 150 }
+        local PW, PH = Config.uiPanelW, Config.uiPanelH
+        local S, cx, cy = 1.0, 0.5, 0.775
+        if Config.uiAnchorPump and ui.anchor then
+            local sx, sy = worldToScreen(ui.anchor[1], ui.anchor[2], ui.anchor[3])
+            if sx and sx > 0.0 and sx < 1.0 and sy > 0.0 and sy < 1.0 then
+                local camx, camy, camz = ncall("GET_FINAL_RENDERED_CAM_COORD")
+                if type(camx) == "number" then
+                    local dx, dy, dz = ui.anchor[1] - camx, ui.anchor[2] - camy, ui.anchor[3] - camz
+                    local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+                    if d > 0.1 then
+                        S = math.max(Config.uiScaleMin, math.min(Config.uiScaleMax, Config.uiRefDist / d))
+                    end
+                end
+                cx, cy = sx, sy
             end
-            ncall("SET_TEXT_FONT", 4)
-            ncall("SET_TEXT_SCALE", 0.30, 0.30)
-            if sel then
-                ncall("SET_TEXT_COLOUR", 255, 255, 255, 255)
-            else
-                ncall("SET_TEXT_COLOUR", 170, 170, 170, 220)
-            end
-            ncall("SET_TEXT_CENTRE", true)
-            ncall("BEGIN_TEXT_COMMAND_DISPLAY_TEXT", "STRING")
-            ncall("ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME", ft.label)
-            ncall("END_TEXT_COMMAND_DISPLAY_TEXT", bx, y - 0.012)
         end
-        -- === PANAH KIRI/KANAN (cuma kalau lebih dari 1 opsi buat digeser) ===
-        if n > 1 then
-            local leftX  = startX - boxW / 2 - 0.022
-            local rightX = startX + (n - 1) * (boxW + gap) + boxW / 2 + 0.022
-            ncall("SET_TEXT_FONT", 4)
-            ncall("SET_TEXT_SCALE", 0.36, 0.36)
-            ncall("SET_TEXT_COLOUR", 255, 255, 255, 210)
-            ncall("SET_TEXT_CENTRE", true)
-            ncall("BEGIN_TEXT_COMMAND_DISPLAY_TEXT", "STRING")
-            ncall("ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME", "<")
-            ncall("END_TEXT_COMMAND_DISPLAY_TEXT", leftX, y - 0.014)
-            ncall("SET_TEXT_FONT", 4)
-            ncall("SET_TEXT_SCALE", 0.36, 0.36)
-            ncall("SET_TEXT_COLOUR", 255, 255, 255, 210)
-            ncall("SET_TEXT_CENTRE", true)
-            ncall("BEGIN_TEXT_COMMAND_DISPLAY_TEXT", "STRING")
-            ncall("ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME", ">")
-            ncall("END_TEXT_COMMAND_DISPLAY_TEXT", rightX, y - 0.014)
+        local W, H = PW * S, PH * S
+        cx = math.max(W / 2 + 0.01, math.min(1.0 - W / 2 - 0.01, cx))
+        cy = math.max(H / 2 + 0.01, math.min(0.93 - H / 2, cy))
+        local left, top = cx - W / 2, cy - H / 2
+        local DL, DT, DW, DH = 0.29, 0.665, 0.42, 0.22 -- area panel pada koordinat desain
+        local function AR(x, y, w, h, r, g, b, a)
+            uiRect(left + (x - DL) / DW * W, top + (y - DT) / DH * H, w / DW * W, h / DH * H, r, g, b, a)
         end
-        -- === BARIS INSTRUKSI DI BAWAH ===
-        ncall("SET_TEXT_FONT", 0)
-        ncall("SET_TEXT_SCALE", 0.255, 0.255)
-        ncall("SET_TEXT_COLOUR", 210, 210, 210, 220)
-        ncall("SET_TEXT_CENTRE", true)
-        ncall("BEGIN_TEXT_COMMAND_DISPLAY_TEXT", "STRING")
-        local instr
-        if n > 1 then
-            instr = "<-  ->  Ganti pilihan      X  Konfirmasi      (O)  Batal"
+        local function AT(str, x, y, sc, r, g, b, a, font, center)
+            uiText(str, left + (x - DL) / DW * W, top + (y - DT) / DH * H, sc * S, r, g, b, a, font, center)
+        end
+        local lr, lg, lb = 150, 145, 172   -- label
+        local br, bg_, bb = 52, 46, 70     -- kotak nilai
+        -- panel + garis aksen warna BBM terpilih
+        AR(0.5, 0.775, 0.424, 0.227, 0, 0, 0, 200)
+        AR(0.5, 0.775, 0.42, 0.22, 22, 18, 34, 238)
+        AR(0.5, 0.6665, 0.42, 0.003, col[1], col[2], col[3], 255)
+        -- kolom kiri
+        local ax, aw = 0.302, 0.178
+        local acx = ax + aw / 2
+        AT("HARGA PER LITER", ax, 0.682, 0.22, lr, lg, lb, 255, 0)
+        AR(acx, 0.710, aw, 0.030, br, bg_, bb, 235)
+        AT(fmtMoney(ui.price), acx, 0.710, 0.30, 255, 255, 255, 255, 4, true)
+        AT("JUMLAH", ax, 0.738, 0.22, lr, lg, lb, 255, 0)
+        AR(0.315, 0.766, 0.026, 0.032, 70, 62, 96, 240)
+        AT("-", 0.315, 0.766, 0.40, 255, 255, 255, 255, 4, true)
+        AR(0.391, 0.766, 0.086, 0.032, br, bg_, bb, 235)
+        AT(string.format("%d L", ui.qty), 0.391, 0.766, 0.30, 255, 255, 255, 255, 4, true)
+        AR(0.467, 0.766, 0.026, 0.032, 70, 62, 96, 240)
+        AT("+", 0.467, 0.766, 0.40, 255, 255, 255, 255, 4, true)
+        AT("STOK POMPA", ax, 0.800, 0.22, lr, lg, lb, 255, 0)
+        AT("ISI TANGKI", 0.394, 0.800, 0.22, lr, lg, lb, 255, 0)
+        AR(0.345, 0.828, 0.086, 0.030, br, bg_, bb, 235)
+        AT(string.format("%d L", math.floor(ui.stock)), 0.345, 0.828, 0.28, 255, 255, 255, 255, 4, true)
+        AR(0.437, 0.828, 0.086, 0.030, br, bg_, bb, 235)
+        AT(string.format("%.1f L", ui.vehLiters), 0.437, 0.828, 0.28, 255, 255, 255, 255, 4, true)
+        -- kolom kanan
+        local cx0, cw = 0.512, 0.178
+        local ccx = cx0 + cw / 2
+        AT("TOTAL BAYAR", cx0, 0.682, 0.22, lr, lg, lb, 255, 0)
+        AR(ccx, 0.710, cw, 0.030, br, bg_, bb, 235)
+        AT(fmtMoney(ui.total), ccx, 0.710, 0.30, 255, 255, 255, 255, 4, true)
+        if ui.money then
+            AT("UANG KAMU", cx0, 0.738, 0.22, lr, lg, lb, 255, 0)
+            AR(ccx, 0.766, cw, 0.032, br, bg_, bb, 235)
+            AT(fmtMoney(ui.money), ccx, 0.766, 0.30, 255, 255, 255, 255, 4, true)
         else
-            instr = "X  Konfirmasi      (O)  Batal"
+            AT("JENIS BBM", cx0, 0.738, 0.22, lr, lg, lb, 255, 0)
+            AR(ccx, 0.766, cw, 0.032, col[1], col[2], col[3], 235)
+            AT(cur.label, ccx, 0.766, 0.30, 255, 255, 255, 255, 4, true)
         end
-        ncall("ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME", instr)
-        ncall("END_TEXT_COMMAND_DISPLAY_TEXT", centerX, y + boxH / 2 + 0.016)
+        if ui.blocked then
+            AR(ccx, 0.828, cw, 0.034, 150, 45, 45, 245)
+            AT(ui.blocked, ccx, 0.828, 0.28, 255, 255, 255, 255, 4, true)
+        else
+            AR(ccx, 0.828, cw, 0.034, 46, 140, 120, 245)
+            AT("KONFIRMASI (X)", ccx, 0.828, 0.28, 255, 255, 255, 255, 4, true)
+        end
+        -- tab jenis BBM (bawah panel)
+        local tabGap = 0.006
+        local totalW = 0.42 - 0.024
+        local tabW   = (totalW - (n - 1) * tabGap) / n
+        local tx0    = 0.29 + 0.012 + tabW / 2
+        for i, ft in ipairs(options) do
+            local fc = ft.color or { 150, 150, 150 }
+            local tx = tx0 + (i - 1) * (tabW + tabGap)
+            if i == selectedIndex then
+                AR(tx, 0.862, tabW + 0.005, 0.034, 255, 255, 255, 220)
+                AR(tx, 0.862, tabW, 0.028, fc[1], fc[2], fc[3], 255)
+                AT(ft.label, tx, 0.862, 0.27, 255, 255, 255, 255, 4, true)
+            else
+                AR(tx, 0.862, tabW, 0.028, fc[1], fc[2], fc[3], 110)
+                AT(ft.label, tx, 0.862, 0.27, 235, 235, 235, 190, 4, true)
+            end
+        end
+        -- petunjuk tombol
+        local sy = math.min(0.955, cy + H / 2 + 0.021)
+        uiRect(cx, sy, W, 0.024, 5, 5, 5, 190)
+        local instr = (n > 1) and "<-  ->  BBM      ^  v  Jumlah      X  Konfirmasi      (O)  Batal"
+                              or  "^  v  Jumlah      X  Konfirmasi      (O)  Batal"
+        uiText(instr, cx, sy, 0.24 * S, 210, 210, 210, 230, 0, true)
     end
     ----------------------------------------------------------------------
     -- (Animasi tuang bensin dihilangkan -- pemicu crash saat progress
@@ -639,6 +793,11 @@ local function createFuel()
     -- State buat UI pemilihan jenis BBM (tahap "selecting", sebelum nozzle diambil)
     local fuelSelectOptions = nil -- daftar entry Config.fuelTypes yang valid buat kendaraan ini
     local fuelSelectIndex   = 1
+    local fuelQty           = nil -- jumlah liter yang dipilih di panel (nil = belum, default: isi penuh)
+    local fuelQtyHoldAt     = nil -- waktu auto-repeat berikutnya saat D-pad atas/bawah ditahan
+    local fuelTarget        = nil -- level BBM (%) yang dituju layanan berjalan
+    local fuelStartLevel    = 0.0
+    local fuelPurchase      = nil -- { price, rec } untuk dihitung saat layanan selesai
     -- Antrian hapus nozzle 3 TAHAP, dipisah antar frame supaya tidak ada
     -- 2 native "berat" (attach/detach/delete) yang dipanggil di frame yang
     -- sama seperti native lain (misal SET_VEHICLE_ENGINE_HEALTH saat tangki
@@ -1566,7 +1725,20 @@ local function createFuel()
         end
     end
 
+    -- Hitung liter yang BENAR-BENAR masuk: kurangi stok pompa, potong uang (kalau ada sistem uang).
+    local function settlePurchase()
+        local pr = fuelPurchase
+        fuelPurchase, fuelTarget = nil, nil
+        if not pr then return end
+        local okF, lvl = pcall(getFuelLevel, pr.veh)
+        if not okF or not lvl then return end
+        local liters = math.max(0.0, (lvl - fuelStartLevel) / 100.0 * Config.tankLiters)
+        if pr.rec and pr.rec.stock then pr.rec.stock = math.max(0.0, pr.rec.stock - liters) end
+        local cost = math.floor(liters * pr.price + 0.5)
+        if cost > 0 then spendMoney(cost) end
+    end
     local function finishService()
+        settlePurchase()
         isRefueling = false
         removeNozzle()
         npcGoHome()
@@ -1711,14 +1883,21 @@ local function createFuel()
                     finishService()
                 else
                     local fuel = getFuelLevel(lastVehicle)
-                    if fuel >= 100.0 then
+                    local goal = math.min(100.0, fuelTarget or 100.0)
+                    if fuel >= goal - 0.0001 then
+                        local full = goal >= 100.0
+                        local added = math.max(0.0, (fuel - fuelStartLevel) / 100.0 * Config.tankLiters)
                         engineStalledUntil = 0
                         pendingEngineHealthReset = lastVehicle
                         finishService()
-                        drawPrompt(string.format("Tangki %s penuh!", fuelTypeLabel(getFuelType(lastVehicle))))
+                        if full then
+                            drawPrompt(string.format("Tangki %s penuh!", fuelTypeLabel(getFuelType(lastVehicle))))
+                        else
+                            drawPrompt(string.format("Pengisian selesai: +%d L %s", math.floor(added + 0.5), fuelTypeLabel(getFuelType(lastVehicle))))
+                        end
                     else
                         if now >= nextTickAt then
-                            fuel = setFuelLevel(lastVehicle, fuel + Config.fuelPerTick)
+                            fuel = setFuelLevel(lastVehicle, math.min(goal, fuel + Config.fuelPerTick))
                             nextTickAt = now + Config.tickIntervalMs
                         end
                         if Config.drawPromptDuringFueling then
@@ -1734,6 +1913,7 @@ local function createFuel()
                 if not talking or not carNear then
                     nozzleStage      = "none"
                     fuelSelectOptions = nil
+                    fuelQty, fuelQtyHoldAt = nil, nil
                 elseif not fuelSelectOptions or #fuelSelectOptions == 0 then
                     -- jaga-jaga: tidak ada jenis BBM yang valid buat kendaraan ini
                     -- (harusnya tidak pernah terjadi selama Config.fuelTypes tidak kosong)
@@ -1753,24 +1933,64 @@ local function createFuel()
                         end
                     end
                     local current = fuelSelectOptions[fuelSelectIndex]
-                    drawFuelSelectUI(fuelSelectOptions, fuelSelectIndex)
+                    ncall("DISABLE_CONTROL_ACTION", 0, 27, true) -- D-pad atas jangan buka HP saat atur jumlah
+                    local fuelNow = getFuelLevel(lastVehicle)
+                    local roomL   = math.max(0.0, (100.0 - fuelNow) / 100.0 * Config.tankLiters)
+                    local stockL  = npcRec and getPumpStock(npcRec, now) or Config.pumpStockLiters
+                    local maxQty  = math.max(1, math.floor(math.min(roomL, stockL) + 0.0001))
+                    if fuelQty == nil then fuelQty = maxQty end -- default: isi penuh
+                    local function nudge(d) fuelQty = math.max(1, math.min(maxQty, fuelQty + d)) end
+                    if ncall("IS_CONTROL_JUST_PRESSED", 0, Config.fuelQtyUpControl) then
+                        nudge(1);  fuelQtyHoldAt = now + Config.fuelQtyRepeatDelayMs
+                    elseif ncall("IS_CONTROL_JUST_PRESSED", 0, Config.fuelQtyDownControl) then
+                        nudge(-1); fuelQtyHoldAt = now + Config.fuelQtyRepeatDelayMs
+                    elseif fuelQtyHoldAt and now >= fuelQtyHoldAt then
+                        if truthy(ncall("IS_CONTROL_PRESSED", 0, Config.fuelQtyUpControl)) then
+                            nudge(1);  fuelQtyHoldAt = now + Config.fuelQtyRepeatMs
+                        elseif truthy(ncall("IS_CONTROL_PRESSED", 0, Config.fuelQtyDownControl)) then
+                            nudge(-1); fuelQtyHoldAt = now + Config.fuelQtyRepeatMs
+                        else
+                            fuelQtyHoldAt = nil
+                        end
+                    end
+                    if fuelQty > maxQty then fuelQty = maxQty end
+                    local price = current.price or 0
+                    local total = fuelQty * price
+                    local money = moneyNow(now)
+                    local blocked = (money and money < total) and "UANG KURANG" or nil
+                    drawFuelSelectUI(fuelSelectOptions, fuelSelectIndex, {
+                        qty = fuelQty, price = price, total = total, stock = stockL,
+                        vehLiters = fuelNow / 100.0 * Config.tankLiters, money = money, blocked = blocked,
+                        anchor = npcRec and { npcRec.px, npcRec.py, npcRec.pz + Config.uiPumpZ } or nil })
                     if ncall("IS_CONTROL_JUST_PRESSED", 0, Config.fuelSelectConfirmControl) then
-                        setFuelType(lastVehicle, current.key)
-                        fuelSelectOptions = nil
-                        hoseLoadStartAt = nil
-                        requestNozzleModel()
-                        nozzleStage = "loading"
+                        if not blocked then
+                            setFuelType(lastVehicle, current.key)
+                            fuelStartLevel = fuelNow
+                            fuelTarget     = math.min(100.0, fuelNow + fuelQty / Config.tankLiters * 100.0)
+                            fuelPurchase   = { price = price, rec = npcRec, veh = lastVehicle }
+                            fuelSelectOptions = nil
+                            fuelQty, fuelQtyHoldAt = nil, nil
+                            hoseLoadStartAt = nil
+                            requestNozzleModel()
+                            nozzleStage = "loading"
+                        end
                     elseif ncall("IS_CONTROL_JUST_PRESSED", 0, Config.fuelSelectCancelControl) then
                         nozzleStage      = "none"
                         fuelSelectOptions = nil
+                        fuelQty, fuelQtyHoldAt = nil, nil
                     end
                 end
             elseif talking then
                 if not carNear then
                     drawPrompt("Parkir kendaraanmu dekat pompa dulu")
+                elseif getFuelLevel(lastVehicle) >= 99.5 then
+                    drawPrompt("Tangki sudah penuh")
+                elseif (npcRec and getPumpStock(npcRec, now) or Config.pumpStockLiters) < 1.0 then
+                    drawPrompt("Stok pompa habis, tunggu sebentar")
                 else
                     drawPrompt("Tekan ~INPUT_FRONTEND_RIGHT~ untuk beli bensin")
                     if ncall("IS_CONTROL_JUST_PRESSED", 0, Config.interactControl) then
+                        fuelQty, fuelQtyHoldAt = nil, nil
                         fuelSelectOptions = getAllowedFuelTypes(lastVehicle)
                         fuelSelectIndex = 1
                         local remembered = getFuelType(lastVehicle)
