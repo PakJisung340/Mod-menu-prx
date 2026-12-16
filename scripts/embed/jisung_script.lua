@@ -174,18 +174,10 @@ local function createFuel()
     -- ╚══════════════════════════════════════════════════════════════╝
     --
     -- Perilaku:
-    --  1. Player keluar dari mobil & berada dekat pompa -> muncul notif
-    --     teks "➡ Tekan panah kanan untuk ambil nozzle BBM".
-    --  2. Tekan panah kanan (1x) -> prop nozzle (prop_cs_fuel_nozle) muncul
-    --     nempel di tangan player. BELUM mulai isi BBM.
-    --  3. Tekan panah kanan lagi (sambil masih pegang nozzle & dekat mobil)
-    --     -> nozzle otomatis pindah nempel ke tangki mobil, proses isi BBM
-    --     mulai jalan (level BBM naik bertahap sampai 100%, TANPA animasi
-    --     pose tuang bensin -- dihilangkan karena jadi pemicu crash saat
-    --     progress mencapai 100%).
-    --  4. Begitu tangki penuh (100%) ATAU player membatalkan (menjauh /
-    --     masuk mobil / keluar area pompa), nozzle otomatis lepas & hilang
-    --     (dihapus), balik ke kondisi awal.
+    --  1. Petugas NPC standby di samping prop pompa bensin.
+    --  2. Player turun dan mendekati petugas -> panah kanan untuk beli bensin.
+    --  3. Pilih jenis BBM, petugas ambil nozzle dan jalan ke sisi tangki.
+    --  4. Petugas pegang nozzle dan mengisi sampai 100%, lalu kembali.
     --  5. Level BBM disimpan per-kendaraan di tabel Lua (in-memory),
     --     BUKAN pakai native DECOR (native itu bikin crash di build ini).
     --
@@ -337,6 +329,18 @@ local function createFuel()
                                             -- jadi proses hapus ini BUKAN penyebabnya dan aman diaktifkan
                                             -- lagi. Kalau dibiarkan true, nozzle akan selalu nyangkut
                                             -- ter-attach ke kendaraan selamanya.
+        -- PETUGAS POM (NPC)
+        npcModel         = "s_m_m_autoshop_01",
+        npcSearchRadius  = 25.0,  -- jarak deteksi pompa buat memunculkan petugas
+        npcOffsetX       = 0.9,   -- posisi berdiri relatif prop pompa (ubah kalau nembus pompa)
+        npcOffsetY       = 0.0,
+        npcHeadingOffset = 0.0,   -- isi 180.0 kalau petugasnya membelakangi
+        npcTalkDistance  = 2.5,   -- jarak player ke petugas buat beli
+        serviceRadius    = 12.0,  -- jarak maksimal mobil dari petugas
+        npcWalkTimeoutMs = 6000,  -- kalau macet jalan, petugas dipindah langsung
+        npcPourAnim      = true,  -- false kalau animasi tuang bikin crash
+        npcAnimDict      = "timetable@gardener@filling_can",
+        npcAnimName      = "gar_ig_5_filling_can",
         -- Konsumsi BBM saat nyetir
         fuelConsumptionRate   = 0.00005, -- % BBM berkurang per ms saat kendaraan bergerak (>1 m/s)
                                          -- 0.0005 = 1 tangki penuh (100%) habis dlm ~200 detik (~3.3 menit)
@@ -769,23 +773,6 @@ local function createFuel()
         dbg("findTankAttachInfo: bone terpilih = " .. tostring(boneName) .. " (index=" .. tostring(bone) .. ")")
         return bone, isBike, offset
     end
-    -- Pindahkan nozzle dari tangan ke tangki kendaraan.
-    local function attachNozzleToVehicle(veh)
-        if not Config.spawnNozzleObject then return end
-        if not nozzleObj or not ncall("DOES_ENTITY_EXIST", nozzleObj) then return end
-        if not veh or veh == 0 or not ncall("DOES_ENTITY_EXIST", veh) then return end
-        local bone, isBike, offset = findTankAttachInfo(veh)
-        dbg("attachNozzleToVehicle: sebelum ATTACH_ENTITY_TO_ENTITY (ke tangki), bone=" .. tostring(bone))
-        if isBike then
-            pcall(ncall, "ATTACH_ENTITY_TO_ENTITY", nozzleObj, veh, bone,
-                0.0 + offset.x, -0.2 + offset.y, 0.2 + offset.z,
-                -80.0, 0.0, 0.0, true, true, false, false, 1, true)
-        else
-            pcall(ncall, "ATTACH_ENTITY_TO_ENTITY", nozzleObj, veh, bone,
-                -0.18 + offset.x, 0.0 + offset.y, 0.75 + offset.z,
-                -125.0, -90.0, -90.0, true, true, false, false, 1, true)
-        end
-    end
     -- True kalau nozzle masih ada beneran di dunia (bukan handle basi).
     local function nozzleStillExists()
         if not Config.spawnNozzleObject then return nozzleObj == "virtual" end
@@ -956,6 +943,182 @@ local function createFuel()
         end
     end
     ----------------------------------------------------------------------
+    -- PETUGAS POM (NPC). Tidak pernah DELETE_PED: satu ped dipakai ulang.
+    ----------------------------------------------------------------------
+    local isRefueling = false
+    local npc        = nil
+    local npcPost    = nil -- { x, y, z, h } posisi standby di samping pompa
+    local npcPath    = {}  -- antrian titik jalan
+    local npcStepAt  = nil -- batas waktu titik yang sedang dituju
+    local npcWayBack = {}
+    local nextPostAt = 0
+    local function truthy(v) return v == true or (type(v) == "number" and v ~= 0) end
+
+    local function exists(e)
+        return e ~= nil and e ~= 0 and ncall("DOES_ENTITY_EXIST", e) == true
+    end
+
+    local function dist2d(x1, y1, x2, y2)
+        return math.sqrt((x1 - x2) ^ 2 + (y1 - y2) ^ 2)
+    end
+
+    local function npcStand()
+        if npcPost then
+            ncall("SET_ENTITY_HEADING", npc, npcPost.h)
+        end
+        ncall("TASK_STAND_STILL", npc, -1)
+    end
+
+    local function npcWalk(points)
+        npcPath, npcStepAt = points, nil
+        ncall("CLEAR_PED_TASKS", npc)
+    end
+
+    local function findPumpPost(p)
+        local px, py, pz = ncall("GET_ENTITY_COORDS", p, true)
+        if not px then return nil end
+        local best, bestD, bx, by, bz
+        for _, hash in ipairs(getPumpModelHashes()) do
+            local obj = ncall("GET_CLOSEST_OBJECT_OF_TYPE", px, py, pz, Config.npcSearchRadius, hash, false, false, false)
+            if obj and obj ~= 0 then
+                local x, y, z = ncall("GET_ENTITY_COORDS", obj, true)
+                local d = x and dist2d(px, py, x, y)
+                if d and (not bestD or d < bestD) then best, bestD, bx, by, bz = obj, d, x, y, z end
+            end
+        end
+        if not best then return nil end
+        local h = ncall("GET_ENTITY_HEADING", best) or 0.0
+        local r = math.rad(h)
+        return {
+            x = bx + math.cos(r) * Config.npcOffsetX - math.sin(r) * Config.npcOffsetY,
+            y = by + math.sin(r) * Config.npcOffsetX + math.cos(r) * Config.npcOffsetY,
+            z = bz,
+            h = (h + 90.0 + Config.npcHeadingOffset) % 360.0, -- menghadap menjauhi pompa
+        }
+    end
+
+    local function placeNpc()
+        ncall("SET_ENTITY_COORDS", npc, npcPost.x, npcPost.y, npcPost.z, false, false, false, false)
+        npcStand()
+    end
+
+    -- Pastikan ada petugas di pompa terdekat (dicek tiap 1 detik).
+    local function updateAttendant(p, now)
+        if now < nextPostAt then return end
+        nextPostAt = now + 1000
+        if npcPost and exists(npc) then
+            local px, py = ncall("GET_ENTITY_COORDS", p, true)
+            if px and dist2d(px, py, npcPost.x, npcPost.y) <= Config.npcSearchRadius + 5.0 then return end
+        end
+        local post = findPumpPost(p)
+        if not post then return end
+        if exists(npc) and not truthy(ncall("IS_ENTITY_DEAD", npc)) then
+            npcPost, npcPath = post, {}
+            placeNpc()
+            return
+        end
+        local hash = ncall("GET_HASH_KEY", Config.npcModel)
+        ncall("REQUEST_MODEL", hash)
+        if not truthy(ncall("HAS_MODEL_LOADED", hash)) then
+            nextPostAt = now -- cek lagi frame berikutnya
+            return
+        end
+        local ped_ = ncall("CREATE_PED", 26, hash, post.x, post.y, post.z, post.h, false, false)
+        ncall("SET_MODEL_AS_NO_LONGER_NEEDED", hash)
+        if not exists(ped_) then return end
+        npc, npcPost, npcPath = ped_, post, {}
+        ncall("SET_ENTITY_AS_MISSION_ENTITY", npc, true, true)
+        ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", npc, true)
+        ncall("SET_ENTITY_INVINCIBLE", npc, true)
+        ncall("SET_PED_FLEE_ATTRIBUTES", npc, 0, false)
+        npcStand()
+    end
+
+    local function updateNpcWalk(now)
+        local pt = npcPath[1]
+        if not pt or not exists(npc) then return end
+        if not npcStepAt then
+            npcStepAt = now + Config.npcWalkTimeoutMs
+            ncall("TASK_GO_STRAIGHT_TO_COORD", npc, pt.x, pt.y, pt.z, 1.0, Config.npcWalkTimeoutMs, pt.h or 0.0, 0.1)
+        end
+        local x, y = ncall("GET_ENTITY_COORDS", npc, true)
+        if not x then return end
+        local arrived = dist2d(x, y, pt.x, pt.y) < 0.6
+        if arrived or now >= npcStepAt then
+            if not arrived then
+                ncall("SET_ENTITY_COORDS", npc, pt.x, pt.y, pt.z, false, false, false, false)
+            end
+            table.remove(npcPath, 1)
+            npcStepAt = nil
+            if #npcPath == 0 then
+                ncall("CLEAR_PED_TASKS", npc)
+                if pt.h then ncall("SET_ENTITY_HEADING", npc, pt.h) end
+                if pt.home then npcStand() end
+            end
+        end
+    end
+
+    -- Rute petugas ke sisi tangki; memutar lewat belakang kalau beda sisi.
+    local function npcGoToTank(veh)
+        local vx, vy = ncall("GET_ENTITY_COORDS", veh, true)
+        local nx, ny = ncall("GET_ENTITY_COORDS", npc, true)
+        local r = math.rad(ncall("GET_ENTITY_HEADING", veh) or 0.0)
+        local rx, ry = math.cos(r), math.sin(r)  -- arah kanan mobil
+        local fx, fy = -math.sin(r), math.cos(r) -- arah depan mobil
+        local side, along = -1.0, -1.2
+        local bone = findTankAttachInfo(veh)
+        if bone and bone > 0 then
+            local bx, by = ncall("GET_WORLD_POSITION_OF_ENTITY_BONE", veh, bone)
+            if bx then
+                local lat = (bx - vx) * rx + (by - vy) * ry
+                if lat > 0.15 then side = 1.0 end
+                along = (bx - vx) * fx + (by - vy) * fy
+            end
+        end
+        local function at(lat, lon)
+            return { x = vx + rx * lat + fx * lon, y = vy + ry * lat + fy * lon, z = npcPost.z }
+        end
+        local route = {}
+        local npcSide = ((nx - vx) * rx + (ny - vy) * ry) >= 0 and 1.0 or -1.0
+        if npcSide ~= side then
+            route[#route + 1] = at(npcSide * 1.8, -3.5)
+            route[#route + 1] = at(side * 1.8, -3.5)
+        end
+        local goal = at(side * 1.6, along)
+        goal.h = ncall("GET_HEADING_FROM_VECTOR_2D", -side * rx, -side * ry)
+        route[#route + 1] = goal
+        npcWayBack = {}
+        for i = #route - 1, 1, -1 do npcWayBack[#npcWayBack + 1] = route[i] end
+        npcWalk(route)
+    end
+
+    local function npcGoHome()
+        if not exists(npc) or not npcPost then return end
+        local route = {}
+        -- kalau masih di tengah jalan, langsung pulang tanpa titik putar
+        if #npcPath == 0 then
+            for _, pt in ipairs(npcWayBack) do route[#route + 1] = pt end
+        end
+        route[#route + 1] = { x = npcPost.x, y = npcPost.y, z = npcPost.z, h = npcPost.h, home = true }
+        npcWayBack = {}
+        npcWalk(route)
+    end
+
+    local function playPourAnim()
+        if not Config.npcPourAnim then return end
+        if truthy(ncall("HAS_ANIM_DICT_LOADED", Config.npcAnimDict)) then
+            ncall("TASK_PLAY_ANIM", npc, Config.npcAnimDict, Config.npcAnimName,
+                8.0, -8.0, -1, 49, 0.0, false, false, false)
+        end
+    end
+
+    local function finishService()
+        isRefueling = false
+        removeNozzle()
+        npcGoHome()
+    end
+
+    ----------------------------------------------------------------------
     -- KONSUMSI BBM SAAT NYETIR + EFEK "MACET-MACET" KETIKA KRITIS
     ----------------------------------------------------------------------
     local engineStalledUntil = 0
@@ -1008,7 +1171,6 @@ local function createFuel()
     ----------------------------------------------------------------------
     local wasInVehicle = false
     local lastVehicle  = 0
-    local isRefueling  = false
     local nextTickAt   = 0
     local lastFrameTime = 0
     local nextHeartbeatAt = 0
@@ -1045,94 +1207,74 @@ local function createFuel()
             updateFuelConsumption(lastVehicle, frameDiffMs)
             updateLowFuelBehavior(lastVehicle, now)
         end
+        updateAttendant(p, now)
+        updateNpcWalk(now)
+
+        local hasNpc = exists(npc) and npcPost ~= nil
+        local npcDist = hasNpc and distanceBetween(p, npc) or 999.0
+        local talking = not inVehicle and npcDist <= Config.npcTalkDistance
+
         local canConsiderVehicle = (not inVehicle) and lastVehicle ~= 0
             and ncall("DOES_ENTITY_EXIST", lastVehicle)
-        if canConsiderVehicle then
-            local dist     = distanceBetween(p, lastVehicle)
-            local nearPump = isNearAllowedPumpThrottled(p, now)
+
+        if canConsiderVehicle and hasNpc then
+            local dist = distanceBetween(p, lastVehicle)
+            local vx, vy = ncall("GET_ENTITY_COORDS", lastVehicle, true)
+            local carNear = vx ~= nil and dist2d(vx, vy, npcPost.x, npcPost.y) <= Config.serviceRadius
+            local carStill = (ncall("GET_ENTITY_SPEED", lastVehicle) or 0.0) < 0.5
+            local abort = not carNear or not carStill or dist > 15.0
+
             if nozzleStage == "loading" then
-                -- Lagi nunggu model nozzle kelar di-load. Dicek ulang tiap
-                -- frame (non-blocking), bukan pakai while-loop/WAIT.
                 requestNozzleModel()
-                drawPrompt("Mengambil nozzle...")
-                if nozzleModelReady() then
-                    attachNozzleToHand(p)
-                    nozzleStage = "hand"
-                end
-            elseif nozzleStage == "hand" then
-                if now >= nextHeartbeatAt then
-                    nextHeartbeatAt = now + 1000
-                    dbg(string.format("tick hand-stage OK, dist=%.2f, nearPump=%s", dist, tostring(nearPump)))
-                end
-                if not nozzleStillExists() then
-                    -- nozzle sudah tidak ada di dunia (kena cleanup dsb) -> reset
-                    -- state dengan aman daripada lanjut pakai handle basi
-                    nozzleObj   = nil
+                ncall("REQUEST_ANIM_DICT", Config.npcAnimDict)
+                drawPrompt("Petugas mengambil nozzle...")
+                if abort then
                     nozzleStage = "none"
-                elseif dist > Config.maxDistance + 1.5 or inVehicle or not nearPump then
-                    -- player menjauh / masuk mobil / keluar area pompa sambil
-                    -- pegang nozzle -> batalkan, nozzle hilang
-                    removeNozzle()
-                elseif dist <= Config.maxDistance then
-                    drawPrompt("Tekan ~INPUT_FRONTEND_RIGHT~ untuk pasang nozzle ke tangki")
-                    if ncall("IS_CONTROL_JUST_PRESSED", 0, Config.interactControl) then
-                        attachNozzleToVehicle(lastVehicle)
-                        nozzleStage = "vehicle"
-                        isRefueling = true
-                        nextTickAt  = ncall("GET_GAME_TIMER") or 0
-                        faceEntity(p, lastVehicle)
-                    end
+                elseif nozzleModelReady() then
+                    attachNozzleToHand(npc)
+                    nozzleStage = "walking"
+                    npcGoToTank(lastVehicle)
                 end
+
+            elseif nozzleStage == "walking" then
+                if abort or not nozzleStillExists() then
+                    finishService()
+                elseif #npcPath == 0 then
+                    faceEntity(npc, lastVehicle)
+                    playPourAnim()
+                    nozzleStage = "vehicle"
+                    isRefueling = true
+                    nextTickAt  = now + Config.tickIntervalMs
+                else
+                    drawPrompt("Petugas menuju kendaraan...")
+                end
+
             elseif nozzleStage == "vehicle" then
-                if not nozzleStillExists() then
-                    isRefueling = false
-                    nozzleObj   = nil
-                    nozzleStage = "none"
-                elseif dist > Config.maxDistance + 1.5 or inVehicle or not nearPump then
-                    -- keluar dari jangkauan mobil ATAU keluar dari jangkauan pompa
-                    -- yang valid -> hentikan proses isi BBM, nozzle ikut hilang
-                    isRefueling = false
-                    removeNozzle()
+                if abort or not nozzleStillExists() then
+                    finishService()
                 else
                     local fuel = getFuelLevel(lastVehicle)
-                    if now >= nextHeartbeatAt then
-                        nextHeartbeatAt = now + 1000
-                        dbg(string.format("tick vehicle-stage OK, fuel=%d%%, dist=%.2f", math.floor(fuel), dist))
-                    end
                     if fuel >= 100.0 then
-                        isRefueling = false
-                        removeNozzle() -- tangki penuh -> nozzle otomatis lepas & hilang
                         engineStalledUntil = 0
-                        -- SET_VEHICLE_ENGINE_HEALTH SENGAJA TIDAK dipanggil di sini lagi.
-                        -- Diduga kuat: memanggilnya di frame yang SAMA dengan proses
-                        -- nozzle (yang saat itu masih ter-attach ke mobil ini) adalah
-                        -- kombinasi yang crash. Sekarang dijadwalkan lewat
-                        -- pendingEngineHealthReset, baru benar-benar dieksekusi
-                        -- setelah nozzle-nya 100% tuntas dihapus (lihat
-                        -- processPendingEngineHealthReset()).
                         pendingEngineHealthReset = lastVehicle
-                        -- sengaja TIDAK menyalakan mesin otomatis di sini;
-                        -- player yang harus nyalakan sendiri (misal tekan kontak/starter)
+                        finishService()
                         drawPrompt(string.format("Tangki %s penuh!", fuelTypeLabel(getFuelType(lastVehicle))))
                     else
-                        if Config.forceFaceDuringRefuel then
-                            faceEntity(p, lastVehicle)
-                        end
-                        local now2 = ncall("GET_GAME_TIMER") or 0
-                        if now2 >= nextTickAt then
+                        if now >= nextTickAt then
                             fuel = setFuelLevel(lastVehicle, fuel + Config.fuelPerTick)
-                            nextTickAt = now2 + Config.tickIntervalMs
+                            nextTickAt = now + Config.tickIntervalMs
                         end
                         if Config.drawPromptDuringFueling then
                             drawPrompt(string.format("Mengisi %s... %d%%", fuelTypeLabel(getFuelType(lastVehicle)), math.floor(fuel)))
                         end
                     end
                 end
+
             elseif nozzleStage == "selecting" then
                 -- Tahap pilih jenis BBM, SEBELUM nozzle diambil. Dibatalkan kalau
                 -- player menjauh / masuk mobil / keluar jangkauan pompa, sama
                 -- seperti tahap-tahap lain.
-                if dist > Config.maxDistance or inVehicle or not nearPump then
+                if not talking or not carNear then
                     nozzleStage      = "none"
                     fuelSelectOptions = nil
                 elseif not fuelSelectOptions or #fuelSelectOptions == 0 then
@@ -1165,22 +1307,17 @@ local function createFuel()
                         fuelSelectOptions = nil
                     end
                 end
-            elseif nearPump and dist <= Config.promptRadius then
-                if dist <= Config.maxDistance then
-                    drawPrompt("Tekan ~INPUT_FRONTEND_RIGHT~ untuk pilih jenis BBM")
+            elseif talking then
+                if not carNear then
+                    drawPrompt("Parkir kendaraanmu dekat pompa dulu")
+                else
+                    drawPrompt("Tekan ~INPUT_FRONTEND_RIGHT~ untuk beli bensin")
                     if ncall("IS_CONTROL_JUST_PRESSED", 0, Config.interactControl) then
                         fuelSelectOptions = getAllowedFuelTypes(lastVehicle)
-                        -- default pilihan: lanjutkan pilihan terakhir kendaraan ini kalau
-                        -- masih valid buat kendaraan ini, kalau tidak mulai dari opsi pertama
                         fuelSelectIndex = 1
                         local remembered = getFuelType(lastVehicle)
-                        if remembered then
-                            for i, ft in ipairs(fuelSelectOptions) do
-                                if ft.key == remembered then
-                                    fuelSelectIndex = i
-                                    break
-                                end
-                            end
+                        for i, ft in ipairs(fuelSelectOptions) do
+                            if ft.key == remembered then fuelSelectIndex = i end
                         end
                         nozzleStage = "selecting"
                     end
@@ -1188,10 +1325,13 @@ local function createFuel()
             end
         else
             if nozzleStage ~= "none" then
-                isRefueling = false
-                removeNozzle()
+                finishService()
+            end
+            if talking and lastVehicle == 0 then
+                drawPrompt("Bawa kendaraanmu ke sini dulu")
             end
         end
+
         wasInVehicle = inVehicle
     end
     local function onFrame()
@@ -1205,6 +1345,12 @@ local function createFuel()
     end
     local function onShutdown()
         removeNozzle()
+        isRefueling = false
+        if exists(npc) then
+            ncall("CLEAR_PED_TASKS", npc)
+            if npcPost then placeNpc() end
+        end
+        npcPath = {}
         -- Tidak akan ada tick lagi setelah shutdown, jadi tahap-tahap teardown
         -- yang biasanya dipisah antar-frame tidak akan sempat jalan normal.
         -- Beresin langsung di sini saja (tetap dengan cek + pcall demi aman).
@@ -1221,6 +1367,7 @@ local function createFuel()
     -- BBM tidak berkurang "loncat" gara-gara jeda selama script mati.
     local function onActivate()
         lastFrameTime = 0
+        nextPostAt = 0
     end
     return { onFrame = onFrame, onShutdown = onShutdown, onActivate = onActivate }
 end
