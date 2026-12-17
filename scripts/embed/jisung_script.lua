@@ -20907,7 +20907,7 @@ end
 local function createSupirBus()
     --[[
       supir_bus.lua -- pekerjaan supir bus  (REVISI ANTI-CRASH)
-        - Datangi terminal Dashhound (ikon bus di peta), TAHAN panah kanan untuk mulai.
+        - Datangi terminal Dashhound (ikon bus di peta), TEKAN panah kanan (sekali, tanpa ditahan) untuk mulai.
         - Naiki bus, ikuti rute GPS. Halte BERURUTAN dalam satu jalur (halte 1 -> 2 -> ... ->
           terminal). Hanya halte aktif yang tampil (marker kuning + GPS).
         - Halte TETAP di sisi jalan tempat koordinatnya berada. GPS yang menyesuaikan: bus
@@ -20917,6 +20917,8 @@ local function createSupirBus()
           penumpang turun, job selesai.
         - Gaji per halte + bonus selesai rute (bonus berkurang kalau bus rusak).
         - Batal: TAHAN panah kanan 2,5 detik saat bekerja.
+        - Job selesai / batal: pemain dikeluarkan dari bus, lalu bus otomatis HILANG (disembunyikan,
+          bukan DELETE_ENTITY karena rawan crash di Velora) dan dimunculkan lagi di shift berikutnya.
 
       Kenapa direvisi (sama seperti catatan di Ojek/Gacoan/Polisi):
         - TIDAK ada CreateThread/Wait. Velora memanggil onFrame() sendiri tiap frame, jadi
@@ -21023,6 +21025,12 @@ local function createSupirBus()
       return true
     end
 
+    -- true satu kali saat tombol baru dipencet (tanpa perlu ditahan)
+    local function pressed()
+      if Menu and Menu.blocked then return false end
+      return yes(N.IS_CONTROL_JUST_PRESSED(0, KEY)) or yes(N.IS_DISABLED_CONTROL_JUST_PRESSED(0, KEY))
+    end
+
     local function addMoney(amount)
       pcall(function()
         if not (native and native.alloc) then return end
@@ -21089,10 +21097,32 @@ local function createSupirBus()
     ----------------------------------------------------------------
     -- SELESAI / BATAL
     ----------------------------------------------------------------
+    -- Bus HILANG otomatis saat job selesai/batal. Tidak pakai DELETE_ENTITY (terbukti crash di
+    -- Velora): bus disembunyikan + dibekukan di bawah peta, lalu dipakai ulang di shift berikutnya
+    -- (stepPrepare sudah mengembalikan visible/collision/freeze). Pemain dikeluarkan dulu supaya
+    -- tidak ikut terseret/tenggelam bersama bus.
+    local function hideBus()
+      if not exists(bus) then return end
+      local ped = N.PLAYER_PED_ID()
+      if ped and ped ~= 0 and yes(N.IS_PED_IN_VEHICLE(ped, bus, false)) then
+        local ox, oy, oz = N.GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(bus, 3.5, -2.0, 0.0)
+        N.CLEAR_PED_TASKS_IMMEDIATELY(ped)
+        if ox then N.SET_ENTITY_COORDS(ped, ox, oy, oz, false, false, false, true) end
+      end
+      N.SET_ENTITY_AS_MISSION_ENTITY(bus, true, true)
+      N.SET_VEHICLE_DOOR_SHUT(bus, 0, false)
+      N.SET_VEHICLE_DOOR_SHUT(bus, 1, false)
+      N.FREEZE_ENTITY_POSITION(bus, true)
+      N.SET_ENTITY_VISIBLE(bus, false, false)
+      N.SET_ENTITY_COLLISION(bus, false, false)
+      N.SET_ENTITY_COORDS_NO_OFFSET(bus, 0.0, 0.0, -100.0, false, false, false)
+    end
+
     local function finish(reason)
       if not job then return end
       hideRoute()
       for k = 1, SEATS do hidePed(pool[k]) end
+      hideBus()
       job = nil
       if reason then say(reason) end
     end
@@ -21405,8 +21435,8 @@ local function createSupirBus()
         if dist(DEPOT.x, DEPOT.y) > 40 or yes(N.IS_PED_IN_ANY_VEHICLE(ped, false)) then return end
         marker(DEPOT.x, DEPOT.y, DEPOT.z, 1.5)
         if dist(DEPOT.x, DEPOT.y) < 2.0 then
-          text("Tahan ~y~[PANAH KANAN]~w~ untuk jadi supir bus", 0.88)
-          if held(700) then start() end
+          text("Tekan ~y~[PANAH KANAN]~w~ untuk jadi supir bus", 0.88)
+          if pressed() then start() end
         end
         return
       end
@@ -21584,7 +21614,7 @@ local Scripts = {
     { key = "kite",     label = "Main Layangan",    factory = createKite,
       desc = "Layangan: ~INPUT_FRONTEND_RIGHT~ ambil, X tahan terbang, Bulat gulung, Segitiga putus" },
     { key = "supirbus", label = "Supir Bus",        factory = createSupirBus,
-      desc = "Supir bus di terminal Dashhound: halte berurutan di lajur kanan, halte terakhir = terminal. Tahan ~INPUT_FRONTEND_RIGHT~ mulai/batal" },
+      desc = "Supir bus di terminal Dashhound: halte berurutan di lajur kanan, halte terakhir = terminal. Tekan ~INPUT_FRONTEND_RIGHT~ mulai, tahan untuk batal. Bus hilang otomatis saat selesai" },
 }
 -- Buat semua modul sekali di awal. Kalau satu gagal dimuat, yang lain tetap jalan.
 for _, s in ipairs(Scripts) do
