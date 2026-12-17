@@ -93,6 +93,9 @@ jobs:
       - name: Tanam ikon notifikasi ke plugin
         run: python3 tools/embed_icon.py assets/icon0.png src/embedded_icon.h
 
+      - name: Tanam suara joget ke plugin
+        run: python3 tools/embed_sound.py assets/sadbor.wav src/embedded_sound.h
+
       - name: Tanam script Lua ke plugin
         run: |
           mkdir -p scripts/embed
@@ -164,7 +167,7 @@ jobs:
           fi
           # Makefile kerangka menautkan library screenshot/remoteplay yang tidak kita pakai;
           # biarkan hanya yang dibutuhkan agar .prx tidak minta modul yang tidak dimuat
-          sed -i 's/^LIBS := .*/LIBS := -lSceLibcInternal -lGoldHEN_Hook -lkernel/' work_build/scripthook/Makefile
+          sed -i 's/^LIBS := .*/LIBS := -lSceLibcInternal -lGoldHEN_Hook -lkernel -lSceAudioOut/' work_build/scripthook/Makefile
           {
             echo "== struktur kerangka =="; find work_build/scripthook -type f | head -60
             echo "== LIBS setelah diubah =="; grep -n '^LIBS' work_build/scripthook/Makefile
