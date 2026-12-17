@@ -165,13 +165,16 @@ static void request(const char *path, int loop)
     unlock();
 }
 
-/* Suara tertanam ditulis ke SHV_DIR sekali per sesi (menimpa file lama). */
+/* Suara tertanam (sadbor.wav, adzan.wav, ...) ditulis ke SHV_DIR sekali per sesi (menimpa file lama). */
 static void extract_embedded(const char *name, const char *path)
 {
-    static int done;
-    if (done || !SHV_SOUND_LEN || strcmp(name, "sadbor.wav")) return;
-    if (plat_write_file(path, (const char *)SHV_SOUND, SHV_SOUND_LEN) == 0) done = 1;
-    else plat_log("audio: gagal menulis suara tertanam");
+    static unsigned char done[16];
+    for (int i = 0; i < SHV_SOUNDS_COUNT && i < 16; i++) {
+        if (done[i] || !SHV_SOUNDS[i].len || strcmp(name, SHV_SOUNDS[i].name)) continue;
+        if (plat_write_file(path, (const char *)SHV_SOUNDS[i].data, SHV_SOUNDS[i].len) == 0) done[i] = 1;
+        else plat_log("audio: gagal menulis suara tertanam");
+        return;
+    }
 }
 
 int audio_play(const char *name, int loop)
