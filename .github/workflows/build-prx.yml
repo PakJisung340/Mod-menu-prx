@@ -93,8 +93,8 @@ jobs:
       - name: Tanam ikon notifikasi ke plugin
         run: python3 tools/embed_icon.py assets/icon0.png src/embedded_icon.h
 
-      - name: Tanam suara joget ke plugin
-        run: python3 tools/embed_sound.py assets/sadbor.wav src/embedded_sound.h
+      - name: Tanam suara (sadbor.wav, adzan.wav) ke plugin
+        run: python3 tools/embed_sound.py src/embedded_sound.h assets/sadbor.wav assets/adzan.wav
 
       - name: Tanam script Lua ke plugin
         run: |
