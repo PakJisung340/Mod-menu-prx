@@ -424,6 +424,14 @@ static int l_stopsound(lua_State *l)
     return 0;
 }
 
+/* native.setvolume(0.0 .. 1.0) -- volume suara .wav; di-reset ke penuh tiap playsound */
+static int l_setvolume(lua_State *l)
+{
+    double v = luaL_checknumber(l, 1);
+    audio_set_volume((int)(v * 256.0 + 0.5));
+    return 0;
+}
+
 static int l_crashlog(lua_State *l)
 {
     char line[256];
@@ -512,7 +520,7 @@ int shv_lua_init(void)
         { "call", l_call }, { "invoke", l_invoke }, { "alloc", l_alloc }, { "free", l_free },
         { "peek", l_peek }, { "poke", l_poke }, { "joaat", l_joaat }, { "notify", l_notify },
         { "writefile", l_writefile }, { "readfile", l_readfile }, { "crashlog", l_crashlog }, { "meminfo", l_meminfo },
-        { "playsound", l_playsound }, { "stopsound", l_stopsound }, { NULL, NULL }
+        { "playsound", l_playsound }, { "stopsound", l_stopsound }, { "setvolume", l_setvolume }, { NULL, NULL }
     };
     char *list = NULL; size_t len = 0;
 
