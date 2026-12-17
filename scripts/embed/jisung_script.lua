@@ -357,7 +357,7 @@ local function createFuel()
                                             -- lagi. Kalau dibiarkan true, nozzle akan selalu nyangkut
                                             -- ter-attach ke kendaraan selamanya.
         -- PETUGAS POM (NPC)
-        npcModel         = "s_m_m_autoshop_01",
+        npcModel         = "s_m_m_autoshop_01",  -- 1 model untuk SEMUA petugas; tampilan juga dipaksa default (lihat provideAttendant)
         npcSearchRadius  = 25.0,  -- jarak deteksi pompa buat memunculkan petugas
         npcOffsetX       = 0.9,   -- posisi berdiri relatif prop pompa (ubah kalau nembus pompa)
         npcOffsetY       = 0.0,
@@ -1298,6 +1298,9 @@ local function createFuel()
         ncall("SET_MODEL_AS_NO_LONGER_NEEDED", hash)
         if not exists(ped_) then return true end
         ncall("SET_ENTITY_AS_MISSION_ENTITY", ped_, true, true)
+        -- SERAGAM SELARAS: CREATE_PED memberi variasi baju/wajah acak. Paksa tampilan default
+        -- supaya semua petugas pom di semua pompa memakai model + tampilan yang sama.
+        ncall("SET_PED_DEFAULT_COMPONENT_VARIATION", ped_)
         ncall("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", ped_, true)
         ncall("SET_ENTITY_INVINCIBLE", ped_, true)
         ncall("SET_PED_FLEE_ATTRIBUTES", ped_, 0, false)
