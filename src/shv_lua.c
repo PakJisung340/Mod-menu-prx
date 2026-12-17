@@ -21,6 +21,7 @@
 #include "shv_lua.h"
 #include "shv_core.h"
 #include "platform.h"
+#include "audio.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -407,6 +408,22 @@ static int watch_before(uint64_t va, const uint64_t *args, int n)
     return 0;
 }
 
+/* native.playsound("file.wav" [, loop]) -> bool ; native.stopsound() */
+static int l_playsound(lua_State *l)
+{
+    const char *n = luaL_checkstring(l, 1);
+    if (strchr(n, '/') || strstr(n, "..")) return luaL_error(l, "nama file suara tidak valid");
+    lua_pushboolean(l, audio_play(n, lua_toboolean(l, 2)) == 0);
+    return 1;
+}
+
+static int l_stopsound(lua_State *l)
+{
+    (void)l;
+    audio_stop();
+    return 0;
+}
+
 static int l_crashlog(lua_State *l)
 {
     char line[256];
@@ -494,7 +511,8 @@ int shv_lua_init(void)
     static const luaL_Reg nat[] = {
         { "call", l_call }, { "invoke", l_invoke }, { "alloc", l_alloc }, { "free", l_free },
         { "peek", l_peek }, { "poke", l_poke }, { "joaat", l_joaat }, { "notify", l_notify },
-        { "writefile", l_writefile }, { "readfile", l_readfile }, { "crashlog", l_crashlog }, { "meminfo", l_meminfo }, { NULL, NULL }
+        { "writefile", l_writefile }, { "readfile", l_readfile }, { "crashlog", l_crashlog }, { "meminfo", l_meminfo },
+        { "playsound", l_playsound }, { "stopsound", l_stopsound }, { NULL, NULL }
     };
     char *list = NULL; size_t len = 0;
 
@@ -550,6 +568,7 @@ void shv_lua_tick(uint32_t now_ms)
 
 void shv_lua_shutdown(void)
 {
+    audio_shutdown();
     if (L) { lua_close(L); L = NULL; }
     for (int i = 0; i < MAX_BLOCKS; i++) { free(g_blocks[i].p); g_blocks[i].p = NULL; }
 }
