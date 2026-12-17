@@ -1084,8 +1084,20 @@ local function tickTraffic()
 end
 
 local WEATHER = { "EXTRASUNNY", "CLEAR", "CLOUDS", "OVERCAST", "RAIN", "THUNDER", "FOGGY", "SMOG", "XMAS" }
+local HOURS = {}
+for h = 0, 23 do HOURS[#HOURS + 1] = string.format("%02d:00", h) end
+local jamItem = list("Jam", HOURS, function(label)
+    local h = tonumber(label:sub(1, 2)) or 12
+    call("SET_CLOCK_TIME", h, 0, 0)
+    toast("Jam " .. label)
+end, 13)
+jamItem.live = true   -- kiri/kanan langsung ganti jam, per 1 jam
+local function syncJamItem()   -- samakan pilihan dengan jam game saat menu dibuka
+    local h = call("GET_CLOCK_HOURS")
+    if type(h) == "number" and h >= 0 and h <= 23 then jamItem.i = math.floor(h) + 1 end
+end
 local MENU_WORLD = { title = "DUNIA", items = {
-    list("Jam", { 0, 6, 9, 12, 15, 18, 21 }, function(h) call("SET_CLOCK_TIME", h, 0, 0); toast("Jam " .. h .. ":00") end, 4),
+    jamItem,
     toggle("Bekukan Waktu", "freezetime", function(v) call("PAUSE_CLOCK", v) end),
     list("Cuaca", WEATHER, function(w) call("SET_WEATHER_TYPE_NOW_PERSIST", w); toast("Cuaca " .. w) end),
     action("Cuaca Normal Lagi", function() call("CLEAR_WEATHER_TYPE_PERSIST"); toast("Cuaca kembali normal") end),
@@ -1259,6 +1271,7 @@ local function frame()
         if not M.open and now() >= M.gate and just(CFG.pressOpen) then
             disable({ 37, 21, 22, 71, 176 })      -- X juga = lari/gas: jangan ikut terpencet
             M.open, M.stack, M.cur, M.idx, M.scroll = true, {}, MAIN, 1, 0
+            syncJamItem()
             opened = true
         end
     end
