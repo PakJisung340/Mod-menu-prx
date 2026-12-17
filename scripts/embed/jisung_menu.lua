@@ -1101,7 +1101,6 @@ local MENU_WORLD = { title = "DUNIA", items = {
     toggle("Bekukan Waktu", "freezetime", function(v) call("PAUSE_CLOCK", v) end),
     list("Cuaca", WEATHER, function(w) call("SET_WEATHER_TYPE_NOW_PERSIST", w); toast("Cuaca " .. w) end),
     action("Cuaca Normal Lagi", function() call("CLEAR_WEATHER_TYPE_PERSIST"); toast("Cuaca kembali normal") end),
-    list("Kecepatan Game", { "1.0", "0.6", "0.3", "0.1" }, function(s) call("SET_TIME_SCALE", tonumber(s) + 0.0); toast("Kecepatan " .. s .. "x") end),
     { type = "sub", label = "Keramaian Traffic", sub = MENU_TRAFFIC },
 } }
 
