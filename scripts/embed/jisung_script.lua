@@ -19045,6 +19045,10 @@ local function createJogetSadbor()
     -- posisi makmum relatif ke pemain (imam): { kanan(+)/kiri(-), depan(+)/belakang(-) } dalam meter
     local JAMAAH_OFFSETS = { { -1.5, -1.6 }, { -0.5, -1.6 }, { 0.5, -1.6 }, { 1.5, -1.6 } }
 
+    -- suara joget: taruh file di /data/GoldHEN/scripthook/
+    local SOUND_FILE = "sadbor.wav"
+    local SOUND_LOOP = true      -- diulang selama joget berlangsung
+
     local LOAD_TIMEOUT = 6000
     local MENU_ITEMS   = { "Joget Sendiri", "Joget Bareng (+4 NPC)" }
 
@@ -19316,6 +19320,7 @@ local function createJogetSadbor()
     --  CLEANUP
     -- ============================================================
     local function cleanup()
+        if native and native.stopsound then native.stopsound() end
         hideTripod()   -- joget selesai/berhenti -> tripod dihilangkan
         local ped = N.PLAYER_PED_ID()
         if ped and truthy(N.DOES_ENTITY_EXIST(ped)) then
@@ -19500,6 +19505,10 @@ local function createJogetSadbor()
 
         stage = 1
         playAnim(ped, 1)
+
+        if native and native.playsound and not native.playsound(SOUND_FILE, SOUND_LOOP) then
+            notify("Suara tidak ada: " .. SOUND_FILE)
+        end
 
         state        = ST_PRAYING
         startTime    = now()
