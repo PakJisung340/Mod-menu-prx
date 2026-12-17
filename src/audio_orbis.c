@@ -21,6 +21,7 @@ extern int shv_audio_close(int handle) __asm__("sceAudioOutClose");
 #define OUT_RATE 48000u
 
 static volatile int g_lock, g_running, g_quit, g_loop;
+static volatile int g_vol = 256;     /* 0..256 */
 static volatile unsigned g_gen;      /* naik tiap play/stop */
 static char g_path[256];             /* kosong = stop */
 
@@ -142,6 +143,11 @@ static void *audio_thread(void *arg)
                 break;
             }
         }
+        {
+            int vol = g_vol;
+            if (vol < 256)
+                for (int i = 0; i < GRAIN * 2; i++) buf[i] = (short)((buf[i] * vol) >> 8);
+        }
         shv_audio_output(handle, buf);   /* memblok sampai buffer sebelumnya terpakai */
     }
     wav_close(&w);
@@ -177,6 +183,7 @@ int audio_play(const char *name, int loop)
     f = fopen(path, "rb");
     if (!f) return -1;
     fclose(f);
+    g_vol = 256;
     request(path, loop);
     if (!g_running) {
         g_quit = 0;
@@ -187,6 +194,13 @@ int audio_play(const char *name, int loop)
 }
 
 void audio_stop(void) { request("", 0); }
+
+void audio_set_volume(int vol)
+{
+    if (vol < 0) vol = 0;
+    if (vol > 256) vol = 256;
+    g_vol = vol;
+}
 
 void audio_shutdown(void)
 {
