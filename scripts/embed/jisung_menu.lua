@@ -2,7 +2,7 @@
   JISUNG MENU  --  mod menu story mode untuk GTA V PS4 (plugin scripthook, Coded by Said Awali)
 
   BUKA MENU  : TAHAN L1, lalu tekan X
-  FITUR      : Pemain (termasuk Ganti Baju), Ganti Karakter, Emote, Senjata, Kendaraan, Teleport, Dunia
+  FITUR      : Pemain (termasuk Ganti Baju), Ganti Karakter, Emote, Senjata, Kendaraan, Teleport, Dunia (termasuk Keramaian Traffic)
   NAVIGASI   : D-pad Atas/Bawah = pilih | D-pad Kiri/Kanan = ubah nilai | X = pilih/aktifkan | Bulat = kembali/tutup
 
   Daftar script di scripts.txt: taruh jisung_script.lua DULU, baru jisung_menu.lua
@@ -1030,6 +1030,59 @@ local MENU_EMOTE = { title = "EMOTE", items = {
     action("Hentikan Emote", stopEmote),
 } }
 
+---------------------------------------------------------------------
+-- KERAMAIAN TRAFFIC (kendaraan & pejalan kaki)
+-- Pengali kepadatan dipasang tiap frame (native *_THIS_FRAME). Nilai 100% = bawaan game,
+-- jadi saat semua 100% script ini tidak menyentuh traffic sama sekali.
+-- Catatan: hanya mempengaruhi yang baru muncul; kendaraan/ped yang sudah ada tidak dihapus.
+---------------------------------------------------------------------
+local D = { veh = 1.0, rnd = 1.0, park = 1.0, ped = 1.0, scen = 1.0 }
+local DENS_OPTS = { "0%", "25%", "50%", "75%", "100%" }
+local DENS_VAL  = { ["0%"] = 0.0, ["25%"] = 0.25, ["50%"] = 0.5, ["75%"] = 0.75, ["100%"] = 1.0 }
+local DENS_ROWS = {
+    { "Mobil Lalu Lintas",  "veh"  },
+    { "Mobil Acak",         "rnd"  },
+    { "Mobil Parkir",       "park" },
+    { "Pejalan Kaki",       "ped"  },
+    { "Ped Aktivitas",      "scen" },
+}
+local DENS_PRESETS = { "Normal", "Sepi", "Sangat Sepi", "Kosong" }
+local DENS_PRESET_VAL = { ["Normal"] = 1.0, ["Sepi"] = 0.5, ["Sangat Sepi"] = 0.25, ["Kosong"] = 0.0 }
+
+local MENU_TRAFFIC = { title = "KERAMAIAN TRAFFIC", items = {} }
+local densItems = {}
+local function densIndex(v)
+    for i, o in ipairs(DENS_OPTS) do if DENS_VAL[o] == v then return i end end
+    return #DENS_OPTS
+end
+local presetItem = list("Preset", DENS_PRESETS, function(name)
+    local v = DENS_PRESET_VAL[name]
+    for _, r in ipairs(DENS_ROWS) do
+        D[r[2]] = v
+        densItems[r[2]].i = densIndex(v)
+    end
+    toast("Keramaian: " .. name)
+end, 1)
+presetItem.live = true
+MENU_TRAFFIC.items[1] = presetItem
+for _, r in ipairs(DENS_ROWS) do
+    local it = list(r[1], DENS_OPTS, function(o)
+        D[r[2]] = DENS_VAL[o]
+        toast(r[1] .. ": " .. o)
+    end, #DENS_OPTS)
+    it.live = true
+    densItems[r[2]] = it
+    MENU_TRAFFIC.items[#MENU_TRAFFIC.items + 1] = it
+end
+
+local function tickTraffic()
+    if D.veh  ~= 1.0 then call("SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", D.veh) end
+    if D.rnd  ~= 1.0 then call("SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", D.rnd) end
+    if D.park ~= 1.0 then call("SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", D.park) end
+    if D.ped  ~= 1.0 then call("SET_PED_DENSITY_MULTIPLIER_THIS_FRAME", D.ped) end
+    if D.scen ~= 1.0 then call("SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME", D.scen, D.scen) end
+end
+
 local WEATHER = { "EXTRASUNNY", "CLEAR", "CLOUDS", "OVERCAST", "RAIN", "THUNDER", "FOGGY", "SMOG", "XMAS" }
 local MENU_WORLD = { title = "DUNIA", items = {
     list("Jam", { 0, 6, 9, 12, 15, 18, 21 }, function(h) call("SET_CLOCK_TIME", h, 0, 0); toast("Jam " .. h .. ":00") end, 4),
@@ -1037,6 +1090,7 @@ local MENU_WORLD = { title = "DUNIA", items = {
     list("Cuaca", WEATHER, function(w) call("SET_WEATHER_TYPE_NOW_PERSIST", w); toast("Cuaca " .. w) end),
     action("Cuaca Normal Lagi", function() call("CLEAR_WEATHER_TYPE_PERSIST"); toast("Cuaca kembali normal") end),
     list("Kecepatan Game", { "1.0", "0.6", "0.3", "0.1" }, function(s) call("SET_TIME_SCALE", tonumber(s) + 0.0); toast("Kecepatan " .. s .. "x") end),
+    { type = "sub", label = "Keramaian Traffic", sub = MENU_TRAFFIC },
 } }
 
 local MENU_MISC = { title = "LAINNYA", items = {
@@ -1101,6 +1155,7 @@ local function handleInput()
     elseif it and it.type == "list" and (pressedRepeat("left", CFG.left) or pressedRepeat("right", CFG.right)) then
         local n = #it.opts
         if held(CFG.left) and not held(CFG.right) then it.i = (it.i - 2) % n + 1 else it.i = it.i % n + 1 end
+        if it.live and it.run then it.run(it.opts[it.i]) end   -- item "live": langsung berlaku tanpa X
     elseif just(CFG.accept) and it then
         if it.type == "sub" then enter(it.sub)
         elseif it.type == "toggle" then
@@ -1189,6 +1244,7 @@ local function tickFeatures()
                  0.5, 0.965, 0.34, WHITE, 230, 4, "center")
         end
     end
+    tickTraffic()
     stepSpawn()
     stepChar()
     stepEmote()
