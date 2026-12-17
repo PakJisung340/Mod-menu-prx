@@ -19701,8 +19701,8 @@ local function createAdzanSPBU()
           batas RADIUS, lalu adzan berhenti. Butuh native.setvolume (PRX versi ini);
           kalau PRX lama, adzan langsung berhenti saat keluar radius.
         - Pemain masuk SPBU saat adzan masih dalam jendela waktu -> adzan mulai dari awal.
-        - File suara: taruh adzan.wav (format WAV) di /data/GoldHEN/scripthook/
-          (folder yang sama dengan sadbor.wav).
+        - File suara: assets/adzan.wav (WAV PCM 16-bit) ditanam ke plugin saat build,
+          lalu ditulis ke /data/GoldHEN/scripthook/ otomatis (sama seperti sadbor.wav).
         - Catatan: pemutar suara cuma punya 1 jalur. Kalau joget sadbor sedang
           memutar suara, adzan tidak memotongnya.
     ]]
@@ -21820,7 +21820,7 @@ local Scripts = {
       desc = "Joget sadbor sendiri / bareng (+4 NPC): ~INPUT_FRONTEND_RIGHT~ buka menu, ~INPUT_FRONTEND_CANCEL~ berhenti" },
     { key = "adzanspbu",label = "Adzan SPBU",       factory = createAdzanSPBU,
       autoOn = true, -- langsung aktif saat script dimuat (tetap bisa dimatikan lewat menu hub)
-      desc = "Adzan di area SPBU tiap masuk waktu sholat (jam game), makin jauh makin pelan. Butuh adzan.wav di /data/GoldHEN/scripthook/" },
+      desc = "Adzan di area SPBU tiap masuk waktu sholat (jam game), makin jauh makin pelan. adzan.wav tertanam di plugin (assets/adzan.wav)" },
     { key = "cinema",   label = "Mode Sinematik",   factory = createCinema,
       desc = "Kamera bebas + jalur keyframe + rekam: tahan ~INPUT_FRONTEND_LB~+~INPUT_FRONTEND_RB~ untuk masuk/keluar" },
     { key = "kite",     label = "Main Layangan",    factory = createKite,
