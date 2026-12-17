@@ -5,4 +5,5 @@ jisung_menu.lua
 watermark.lua
 hud.lua
 kursi.lua
+adzan_spbu.lua
 crashlog.lua
